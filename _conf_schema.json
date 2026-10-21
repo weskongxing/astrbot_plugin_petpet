@@ -1,0 +1,56 @@
+{
+  "max_concurrency": {
+    "type": "int",
+    "default": 3,
+    "description": "最大并发渲染数",
+    "hint": "限制同时进行的图片合成数量，数值过大会占用较多内存与 CPU。"
+  },
+  "avatar_size": {
+    "type": "int",
+    "default": 640,
+    "description": "头像拉取尺寸",
+    "hint": "向腾讯头像 CDN 请求的尺寸，可选 100 / 140 / 640。"
+  },
+  "avatar_max_side": {
+    "type": "int",
+    "default": 640,
+    "description": "头像最大边长",
+    "hint": "解码后若长边超过该值会先等比缩小，用于降低渲染耗时。设为 0 表示不缩放。"
+  },
+  "avatar_cache_size": {
+    "type": "int",
+    "default": 256,
+    "description": "头像缓存条数",
+    "hint": "内存中缓存的头像字节数上限。"
+  },
+  "avatar_cache_ttl": {
+    "type": "int",
+    "default": 1800,
+    "description": "头像缓存有效期（秒）",
+    "hint": "超过该时间后缓存失效并重新拉取。"
+  },
+  "template_cache_size": {
+    "type": "int",
+    "default": 4,
+    "description": "模板缓存数量",
+    "hint": "缓存已解析的模板对象以加速重复调用；部分模板帧数多且分辨率高，缓存过多会占用较多内存。"
+  },
+  "reply_with_text": {
+    "type": "bool",
+    "default": true,
+    "description": "回发时附带文字信息",
+    "hint": "在图片前附加一行模板名、尺寸、帧数与耗时。"
+  },
+  "at_target_in_reply": {
+    "type": "bool",
+    "default": true,
+    "description": "回发时 @ 目标用户",
+    "hint": "在图片前 @ 被使用的对象。"
+  },
+  "max_output_mb": {
+    "type": "int",
+    "default": 8,
+    "description": "输出体积上限（MB）",
+    "hint": "生成结果超过该体积时放弃发送并给出提示。"
+  }
+}
