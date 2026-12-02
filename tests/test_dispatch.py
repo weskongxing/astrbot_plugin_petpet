@@ -3,6 +3,8 @@
 import os
 import unittest
 
+from petpet.text import resolve_text
+
 from petpet.dispatch import (
     HELP_KEYWORDS,
     LIST_KEYWORDS,
@@ -178,6 +180,14 @@ class TestParseCommand(unittest.TestCase):
         """测试空文本返回 None。"""
         self.assertIsNone(parse_command("", self._lookup))
         self.assertIsNone(parse_command("/", self._lookup))
+
+
+class TestTemplateText(unittest.TestCase):
+    def test_defaults_and_user_captions(self):
+        self.assertEqual(resolve_text("阿尼亚喜欢$txt1[这个]", {"to": "目标"}, legacy=True), "阿尼亚喜欢这个")
+        self.assertEqual(resolve_text("$to说$txt1[你好]", {"to": "甲", "txt1": "$from"}, legacy=True), "甲说$from")
+        self.assertEqual(resolve_text("${0:-${to:大家}}", {"to": "目标"}), "目标")
+        self.assertEqual(resolve_text("${0:-默认} / ${1:-第二槽}", {"1": "${0}"}), "默认 / ${0}")
 
 
 if __name__ == "__main__":

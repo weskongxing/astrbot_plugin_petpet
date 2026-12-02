@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from .text import resolve_text
 from .types import RenderResult, TemplateV1
 
 __all__ = ["render_v1"]
@@ -554,41 +555,6 @@ def _mirage_filter(cover_img: Image.Image, inner_img: Image.Image) -> Image.Imag
     return Image.fromarray(out_arr, "RGBA")
 
 
-def _resolve_template_text(pattern_str: str, context: Dict[str, Any]) -> str:
-    """递归解析 ${name} 与 ${0:-默认值} 格式的模板字符串。
-
-    Args:
-        pattern_str: 含占位符的文本模板字符串。
-        context: 变量环境字典。
-
-    Returns:
-        替换后的纯文本字符串。
-    """
-    regex = re.compile(r"\$\{([^{}]+)\}")
-
-    def repl(match: re.Match[str]) -> str:
-        inner = match.group(1).strip()
-        if ":-" in inner:
-            key, default = inner.split(":-", 1)
-            key = key.strip()
-            val = context.get(key)
-            if val is not None and str(val).strip() != "":
-                return str(val)
-            return default
-        val = context.get(inner)
-        if val is not None:
-            return str(val)
-        return ""
-
-    prev = None
-    curr = pattern_str
-    # 递归替换嵌套占位符
-    while prev != curr:
-        prev = curr
-        curr = regex.sub(repl, curr)
-    return curr
-
-
 def _load_font(size: int, font_name: Optional[str] = None) -> ImageFont.FreeTypeFont:
     """加载指定字号与名称的字体。找不到时优雅降级。
 
@@ -1000,7 +966,7 @@ def render_v1(
                             text_ctx[_key] = _val
                 if text_context:
                     text_ctx.update(text_context)
-                display_text = _resolve_template_text(raw_text, text_ctx)
+                display_text = resolve_text(raw_text, text_ctx)
 
                 coords = raw.get("coords", [0, 0, 0])
                 tx = _eval_coord_value(coords[0], canvas_w, canvas_h, is_w=True) if len(coords) > 0 else 0.0

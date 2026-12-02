@@ -30,6 +30,7 @@ from .petpet.dispatch import (
     RANDOM_KEYWORDS,
     extract_qq,
     parse_command,
+    split_captions,
     split_first_token,
     strip_at_text,
     strip_emoji,
@@ -48,9 +49,6 @@ DATA_DIR = os.path.join(_PLUGIN_DIR, "data", "xmmt.dituon.petpet")
 
 # 帮助信息中展示的常用模板示例。
 _HELP_SAMPLES = "摸头 亲 抱 锤 舔 丢 戳 揉 打 举牌"
-
-# 全部保留关键字（帮助 / 列表 / 随机）的合集。
-_ALL_KEYWORDS = frozenset(HELP_KEYWORDS + LIST_KEYWORDS + RANDOM_KEYWORDS)
 
 # 功能指令的指令名与别名，模板指令不得占用，避免一个名字命中多条指令。
 # 仅保留中文写法，不再提供 petpethelp / pplist 这类英文简写。
@@ -89,24 +87,6 @@ def _bootstrap_registry() -> Registry:
 
 
 _REGISTRY: Registry = _bootstrap_registry()
-
-
-def _find_template_by_name(template_name: str) -> Optional[TemplateInfo]:
-    """按模板目录名精确查找模板。
-
-    Args:
-        template_name: 模板目录名。
-
-    Returns:
-        命中返回 TemplateInfo，否则返回 None。
-    """
-    try:
-        for info in _REGISTRY.all():
-            if info.name == template_name:
-                return info
-    except Exception as exc:  # noqa: BLE001 - 索引查询必须兜底
-        logger.error("[petpet] 查找模板 %s 失败: %s", template_name, exc)
-    return None
 
 
 def _is_chinese_text(text: str) -> bool:
@@ -223,7 +203,7 @@ def _plan_command_registration():
 
     # 主指令 petpet 需要兼容 /摸头 这类写法，优先占用 petpet 模板的中文别名
     base_aliases = set()
-    petpet_info = _find_template_by_name("petpet")
+    petpet_info = _REGISTRY.get("petpet")
     if petpet_info is not None:
         for alias in sorted(_collect_template_aliases(petpet_info)):
             if alias in claimed:
@@ -257,6 +237,21 @@ _COMMAND_PLAN, _BASE_TEMPLATE_ALIASES = _plan_command_registration()
 
 # 主指令 petpet 的完整别名集合：通用简写 + petpet 模板自身的中文别名。
 _BASE_COMMAND_ALIASES = {"pp"} | _BASE_TEMPLATE_ALIASES
+_REGISTERED_TEMPLATE_NAMES = {
+    name.casefold(): info
+    for info, command_name, aliases in _COMMAND_PLAN
+    for name in {command_name} | aliases
+}
+_PETPET_TEMPLATE = _REGISTRY.get("petpet")
+if _PETPET_TEMPLATE is not None:
+    _REGISTERED_TEMPLATE_NAMES.update(
+        (alias.casefold(), _PETPET_TEMPLATE) for alias in _BASE_TEMPLATE_ALIASES
+    )
+
+
+def _resolve_template(keyword: str) -> List[TemplateInfo]:
+    exact = _REGISTERED_TEMPLATE_NAMES.get(keyword.casefold()) or _REGISTRY.get(keyword)
+    return [exact] if exact else _REGISTRY.candidates(keyword)
 
 
 @register(
@@ -450,19 +445,8 @@ class PetpetPlugin(Star):
     # ------------------------------------------------------------------
     @staticmethod
     def _read_text(event: AstrMessageEvent) -> str:
-        """安全读取消息文本，并清理适配器渲染出的 At 占位。
-
-        Args:
-            event: 消息事件。
-
-        Returns:
-            清理后的消息文本。
-        """
-        try:
-            raw = event.get_message_str() or ""
-        except Exception:  # noqa: BLE001 - 取文本失败时退化为空串
-            raw = ""
-        return strip_at_text(raw)
+        """读取 AstrBot 已处理唤醒前缀的消息文本。"""
+        return event.get_message_str() or ""
 
     @staticmethod
     def _tail_after_token(text: str) -> str:
@@ -474,28 +458,9 @@ class PetpetPlugin(Star):
         Returns:
             剩余参数字符串。
         """
-        body, _ = strip_prefix(text, DEFAULT_PREFIXES)
+        body, _ = strip_prefix(strip_at_text(text), DEFAULT_PREFIXES)
         _token, rest = split_first_token(body)
         return rest
-
-    def _keyword_lookup(self, key: str) -> bool:
-        """判断关键字是否为合法模板别名或保留关键字。
-
-        Args:
-            key: 待判定的关键字。
-
-        Returns:
-            True 表示该关键字可被处理。
-        """
-        if not key:
-            return False
-        lowered = key.lower()
-        if lowered in _ALL_KEYWORDS or key in _ALL_KEYWORDS:
-            return True
-        try:
-            return _REGISTRY.find(key) is not None
-        except Exception:  # noqa: BLE001 - 索引查询必须兜底
-            return False
 
     async def _handle_entry(self, event: AstrMessageEvent):
         """处理主指令 petpet。
@@ -510,10 +475,10 @@ class PetpetPlugin(Star):
             需要发送的消息结果。
         """
         try:
-            text = self._read_text(event)
+            text, captions = split_captions(self._read_text(event))
             parsed = parse_command(
-                text,
-                self._keyword_lookup,
+                strip_at_text(text),
+                bool,
                 prefixes=DEFAULT_PREFIXES,
                 command_names=COMMAND_NAMES,
             )
@@ -533,20 +498,26 @@ class PetpetPlugin(Star):
                     yield result
                 return
             if lowered in RANDOM_KEYWORDS or keyword in RANDOM_KEYWORDS:
-                async for result in self._handle_random(event, rest):
+                async for result in self._handle_random(event, rest, captions):
                     yield result
                 return
 
-            info = _REGISTRY.find(keyword)
-            if info is None:
+            matches = _resolve_template(keyword)
+            if not matches:
                 yield event.plain_result(
                     "[提示] 没有找到模板「%s」。发送 /petpet列表 查看全部模板。"
                     % strip_emoji(keyword)
                 )
                 event.should_call_llm(False)
                 return
+            if len(matches) > 1:
+                names = "、".join(_TEMPLATE_NAMES.get(item.name, item.name) for item in matches[:8])
+                remaining = f"等 {len(matches)} 个模板" if len(matches) > 8 else ""
+                yield event.plain_result(f"[提示] 匹配到多个模板，请指定模板名（{names}{remaining}）。")
+                event.should_call_llm(False)
+                return
 
-            async for result in self._render_and_send(event, info, rest):
+            async for result in self._render_and_send(event, matches[0], rest, captions):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001 - 顶层兜底，避免中断事件流
@@ -564,11 +535,12 @@ class PetpetPlugin(Star):
             需要发送的消息结果。
         """
         try:
-            info = _find_template_by_name(template_name)
+            info = _REGISTRY.get(template_name)
             if info is None:
                 return
-            rest = self._tail_after_token(self._read_text(event))
-            async for result in self._render_and_send(event, info, rest):
+            text, captions = split_captions(self._read_text(event))
+            rest = self._tail_after_token(text)
+            async for result in self._render_and_send(event, info, rest, captions):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001 - 顶层兜底，避免中断事件流
@@ -609,7 +581,9 @@ class PetpetPlugin(Star):
             logger.error("[petpet] 处理列表指令异常: %s", exc, exc_info=True)
             yield event.plain_result("[失败] 生成模板列表时出现内部错误。")
 
-    async def _handle_random(self, event: AstrMessageEvent, rest: str = ""):
+    async def _handle_random(
+        self, event: AstrMessageEvent, rest: Optional[str] = None, captions: Tuple[str, ...] = (),
+    ):
         """处理随机指令。
 
         Args:
@@ -625,9 +599,10 @@ class PetpetPlugin(Star):
                 yield event.plain_result("[失败] 当前没有可用的随机模板。")
                 event.should_call_llm(False)
                 return
-            if not rest:
-                rest = self._tail_after_token(self._read_text(event))
-            async for result in self._render_and_send(event, info, rest):
+            if rest is None:
+                text, captions = split_captions(self._read_text(event))
+                rest = self._tail_after_token(text)
+            async for result in self._render_and_send(event, info, rest, captions):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001
@@ -655,6 +630,7 @@ class PetpetPlugin(Star):
         result: Dict[str, Any] = {
             "to_qq": "",
             "to_image": None,
+            "to_at": "",
             "from_qq": "",
             "from_image": None,
             "to_name": "",
@@ -670,61 +646,90 @@ class PetpetPlugin(Star):
         ats: List[Tuple[str, str]] = []
         direct_images: List[Any] = []
         reply = None
+        self_id = str(event.get_self_id() or "")
+        onebot = event.get_platform_name() == "aiocqhttp"
+        leading = True
+        in_caption = False
         for comp in messages:
+            if isinstance(comp, Comp.Reply) and reply is None:
+                reply = comp
+                continue
+            if isinstance(comp, Comp.Plain):
+                text = str(getattr(comp, "text", "") or "")
+                arguments, captions = split_captions(text)
+                if arguments:
+                    leading = False
+                in_caption = in_caption or bool(captions)
+                continue
             if isinstance(comp, Comp.At):
-                qq = str(getattr(comp, "qq", "") or "")
-                if qq and qq != "all":
-                    ats.append((qq, str(getattr(comp, "name", "") or "")))
+                account = str(getattr(comp, "qq", "") or "")
+                if (
+                    not in_caption and account and account != "all"
+                    and not (leading and account == self_id)
+                ):
+                    ats.append((account, str(getattr(comp, "name", "") or "")))
             elif isinstance(comp, Comp.Image):
                 direct_images.append(comp)
-            elif isinstance(comp, Comp.Reply) and reply is None:
-                reply = comp
+            leading = False
 
         reply_images: List[Any] = []
-        reply_qq = ""
+        reply_id = ""
+        reply_name = ""
         if reply is not None:
-            reply_qq = str(getattr(reply, "sender_id", "") or "")
+            reply_id = str(getattr(reply, "sender_id", "") or "")
+            reply_name = str(getattr(reply, "sender_nickname", "") or "")
             chain = getattr(reply, "chain", None) or []
             for comp in chain:
                 if isinstance(comp, Comp.Image):
                     reply_images.append(comp)
 
         try:
-            sender_qq = str(event.get_sender_id() or "")
+            sender_id = str(event.get_sender_id() or "")
         except Exception:  # noqa: BLE001
-            sender_qq = ""
+            sender_id = ""
         try:
             sender_name = str(event.get_sender_name() or "")
         except Exception:  # noqa: BLE001
             sender_name = ""
 
-        text_qq = extract_qq(rest_text) or ""
+        def platform_qq(account: str) -> str:
+            return account if onebot and extract_qq(account) == account else ""
 
-        if ats:
-            result["to_qq"] = ats[0][0]
-            result["to_name"] = ats[0][1]
+        text_qq = extract_qq(rest_text) or ""
+        first_id, first_name = ats[0] if ats else ("", "")
+        to_qq = platform_qq(first_id)
+        if to_qq:
+            result["to_qq"] = to_qq
+            result["to_name"] = first_name or (sender_name if first_id == sender_id else "")
         elif text_qq:
             result["to_qq"] = text_qq
+            if onebot and text_qq == sender_id:
+                result["to_name"] = sender_name
         elif direct_images:
             result["to_image"] = direct_images[0]
         elif reply_images:
             result["to_image"] = reply_images[0]
-        elif reply_qq:
-            result["to_qq"] = reply_qq
-        elif sender_qq:
-            result["to_qq"] = sender_qq
+            result["to_name"] = reply_name
+        elif platform_qq(reply_id):
+            result["to_qq"] = reply_id
+            result["to_name"] = reply_name
+        elif not first_id and platform_qq(sender_id):
+            result["to_qq"] = sender_id
+            result["to_name"] = sender_name
+        if onebot:
+            result["to_at"] = result["to_qq"]
 
         if len(ats) > 1:
-            result["from_qq"] = ats[1][0]
+            result["from_qq"] = platform_qq(ats[1][0])
             result["from_name"] = ats[1][1]
-        elif sender_qq:
-            result["from_qq"] = sender_qq
+        else:
+            result["from_qq"] = platform_qq(sender_id)
             result["from_name"] = sender_name
 
         if not result["to_name"]:
-            result["to_name"] = result["from_name"] or "ta"
+            result["to_name"] = "ta"
         if not result["from_name"]:
-            result["from_name"] = sender_name or "ta"
+            result["from_name"] = "ta"
         return result
 
     def _read_local_image(self, reference: str):
@@ -844,7 +849,8 @@ class PetpetPlugin(Star):
         return render_v4(template, images, text_context)
 
     async def _render_and_send(
-        self, event: AstrMessageEvent, info: TemplateInfo, rest_text: str
+        self, event: AstrMessageEvent, info: TemplateInfo, rest_text: str,
+        captions: Tuple[str, ...] = (),
     ):
         """完成一次完整的「解析目标 -> 渲染 -> 回发」流程。
 
@@ -872,9 +878,13 @@ class PetpetPlugin(Star):
                     "from": targets.get("from_name") or "ta",
                     "group": str(event.get_group_id() or "本群"),
                     "bot": str(event.get_self_id() or "机娘"),
-                    "txt1": targets.get("to_name") or "ta",
-                    "txt2": targets.get("from_name") or "ta",
                 }
+                for index, caption in enumerate(captions):
+                    if caption:
+                        text_context[str(index)] = caption
+                        text_context[f"txt{index + 1}"] = caption
+                if captions and captions[0]:
+                    text_context["raw"] = captions[0]
                 result = await run_image_worker(self._render_sync, info, images, text_context)
         except MediaError as exc:
             logger.debug("[petpet] 素材处理失败：%s", exc)
@@ -907,9 +917,9 @@ class PetpetPlugin(Star):
             return
 
         chain: List[Any] = []
-        to_qq = targets.get("to_qq") or ""
-        if self._send_avatar_at and to_qq:
-            chain.append(Comp.At(qq=to_qq))
+        to_at = targets.get("to_at")
+        if self._send_avatar_at and to_at:
+            chain.append(Comp.At(qq=to_at))
         if self._reply_text:
             cost = int((time.monotonic() - started) * 1000)
             chain.append(
@@ -944,7 +954,7 @@ class PetpetPlugin(Star):
             "/petpet帮助  显示本说明\n"
             "\n"
             "说明：未指定目标时默认对自己使用模板；"
-            "全部模板均已注册为独立指令，可在 AstrBot 指令管理中单独启停。"
+            "模板支持文案时，用 -- 分隔，例如 /阿尼亚 -- 蛋糕。"
         )
 
     def _build_list(self, keyword: str) -> List[str]:
@@ -1023,7 +1033,6 @@ def _make_template_handler(template_name: str, display: str):
     """
 
     async def handler(self, event):
-        """生成 Petpet 表情：%s。""" % display
         async for result in self._handle_template(event, template_name):
             yield result
 

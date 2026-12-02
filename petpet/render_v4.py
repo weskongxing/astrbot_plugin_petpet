@@ -6,7 +6,6 @@
 
 import functools
 import os
-import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -23,6 +22,7 @@ from .imageutil import (
     paste_rotated,
     warp_quad,
 )
+from .text import resolve_text
 from .types import AvatarSlotV4, RenderResult, TemplateV4, TextSlotV4
 
 __all__ = ["render_v4"]
@@ -109,76 +109,6 @@ def _load_font_cached(font_name: Optional[str], size: int, is_bold: bool) -> Ima
         return ImageFont.load_default()
     except Exception:
         return ImageFont.load_default()
-
-
-def _format_text_template(
-    raw_text: str,
-    context: Optional[Dict[str, str]] = None,
-) -> str:
-    """替换文本模板中的占位变量。
-
-    未提供上下文时提取方括号内的默认值，例如 $txt1[默认值] -> 默认值；
-    提供上下文时优先使用上下文中的变量值。
-
-    Args:
-        raw_text: 原始带占位符的文本模板。
-        context: 变量上下文，键可为 txt1、txt2、to、from、group、bot。
-
-    Returns:
-        解析后的文本。
-    """
-    env: Dict[str, str] = dict(context) if context else {}
-    text = raw_text
-    # 替换 $txtN[默认值]：优先取上下文中的 txtN
-    def _replace_txt(match: "re.Match[str]") -> str:
-        key = "txt" + match.group(1)
-        value = env.get(key)
-        if value is not None and str(value).strip():
-            return str(value)
-        return match.group(2)
-
-    text = re.sub(r"\$txt(\d+)\[(.*?)\]", _replace_txt, text)
-    # 替换 ${0:-默认值}
-    def _replace_default(match: "re.Match[str]") -> str:
-        value = env.get(match.group(1))
-        if value is not None and str(value).strip():
-            return str(value)
-        return match.group(2)
-
-    text = re.sub(r"\$\{(\w+):-([^}]*)\}", _replace_default, text)
-    # 替换 ${name}
-    def _replace_name(match: "re.Match[str]") -> str:
-        value = env.get(match.group(1))
-        return str(value) if value is not None else ""
-
-    text = re.sub(r"\$\{(\w+)\}", _replace_name, text)
-    # 替换常见旧变量
-    text = text.replace("$to", env.get("to") or "你")
-    text = text.replace("$from", env.get("from") or "我")
-    text = text.replace("$group", env.get("group") or "本群")
-    text = text.replace("$bot", env.get("bot") or "机娘")
-    return text
-    """替换文本模板中的占位变量。
-
-    无额外上下文时提取方括号内的默认值。例如 $txt1[默认值] -> 默认值。
-
-    Args:
-        raw_text: 原始带占位符的文本模板。
-
-    Returns:
-        解析后的文本。
-    """
-    text = raw_text
-    # 替换 $txt1[默认值]
-    text = re.sub(r"\$txt\d+\[(.*?)\]", r"\1", text)
-    # 替换 ${0:-默认值}
-    text = re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", text)
-    # 替换 ${name}
-    text = re.sub(r"\$\{(\w+)\}", r"\1", text)
-    # 替换常见旧变量
-    text = text.replace("$to", "你").replace("$from", "我")
-    text = text.replace("$group", "本群").replace("$bot", "机娘")
-    return text
 
 
 def _draw_avatar_slot(
@@ -337,7 +267,7 @@ def _draw_text_slot(
         y = float(coord[1])
         max_w = float(coord[2]) if len(coord) > 2 and coord[2] is not None else None
 
-        text = _format_text_template(slot.text, text_context)
+        text = resolve_text(slot.text, text_context or {}, legacy=True, greedy=slot.greedy)
         if not text:
             return
 

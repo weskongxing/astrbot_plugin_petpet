@@ -34,7 +34,8 @@ HELP_KEYWORDS = ("help", "帮助", "?", "？")
 LIST_KEYWORDS = ("list", "列表", "全部", "模板")
 RANDOM_KEYWORDS = ("random", "随机")
 
-_QQ_PATTERN = re.compile(r"(?<!\d)(\d{5,12})(?!\d)")
+_QQ_PATTERN = re.compile(r"(?<!\d)([0-9]{5,12})(?!\d)")
+_CAPTION_SEPARATOR = re.compile(r"(?<!\S)--(?!\S)")
 
 # 部分适配器会把 At 消息段渲染进纯文本，形如 @昵称(12345678)。
 # 只清理带括号的确定形态，避免误删用户手写的 @12345678。
@@ -139,6 +140,12 @@ def extract_qq(text: str) -> Optional[str]:
     if not match:
         return None
     return match.group(1)
+
+
+def split_captions(text: str) -> Tuple[str, Tuple[str, ...]]:
+    """Separate command arguments from literal, positional caption values."""
+    command, *captions = _CAPTION_SEPARATOR.split(text)
+    return command.strip(), tuple(caption.strip() for caption in captions)
 
 
 def _usable_aliases(aliases: Iterable[str], command_names: Sequence[str]) -> List[str]:

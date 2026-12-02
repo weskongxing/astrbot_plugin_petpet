@@ -108,6 +108,9 @@ class _StubEvent:
         """返回空机器人 ID。"""
         return ""
 
+    def get_platform_name(self) -> str:
+        return "aiocqhttp"
+
     def plain_result(self, text: str) -> Any:
         """返回文本结果占位。"""
         return ("plain", text)
@@ -180,9 +183,19 @@ def _install_stubs() -> None:
             """构造网络图片组件。"""
             return cls(url=url)
 
-    comp_mod.Plain = _Comp
-    comp_mod.At = _Comp
-    comp_mod.Reply = _Comp
+    class _Plain(_Comp):
+        def __init__(self, text: str) -> None:
+            super().__init__(text=text)
+
+    class _At(_Comp):
+        pass
+
+    class _Reply(_Comp):
+        pass
+
+    comp_mod.Plain = _Plain
+    comp_mod.At = _At
+    comp_mod.Reply = _Reply
     comp_mod.Image = _Image
 
     astrbot.api = api
@@ -322,12 +335,12 @@ class TestCommandRegistration(unittest.TestCase):
 
     def test_template_command_alias_from_registry(self):
         """确认模板指令的别名取自模板索引里的中文别名。"""
-        info = plugin_main._find_template_by_name("hammer")
+        info = plugin_main._REGISTRY.get("hammer")
         self.assertIsNotNone(info)
         self.assertEqual(plugin_main._TEMPLATE_NAMES.get("hammer"), "锤")
         self.assertIn("锤", self.by_name)
 
-        info = plugin_main._find_template_by_name("kiss")
+        info = plugin_main._REGISTRY.get("kiss")
         self.assertIsNotNone(info)
         item = self.by_name.get(plugin_main._TEMPLATE_NAMES.get("kiss"))
         self.assertIsNotNone(item)
@@ -397,6 +410,52 @@ class TestPluginLifecycle(unittest.IsolatedAsyncioTestCase):
                     await plugin._semaphore.acquire()
                 self.assertTrue(plugin._semaphore.locked())
                 await plugin.terminate()
+
+
+class TestTemplateEntry(unittest.IsolatedAsyncioTestCase):
+    async def test_template_entry_uses_same_owner_as_registered_command(self):
+        plugin = plugin_main.PetpetPlugin(None)
+        event = _StubEvent()
+        literal = "12345678 ${to}"
+        event.get_message_str = lambda: f"/petpet 拍 -- {literal} -- 第二段"
+
+        async def record(_event, info, rest, captions):
+            yield info.name, rest, captions
+
+        plugin._render_and_send = record
+        self.assertEqual(
+            [item async for item in plugin._handle_entry(event)],
+            [("pat", "", (literal, "第二段"))],
+        )
+        for directory, display in plugin_main._TEMPLATE_NAMES.items():
+            with self.subTest(display=display):
+                matches = plugin_main._resolve_template(display)
+                self.assertEqual([info.name for info in matches], [directory])
+
+    async def test_target_selection_skips_wake_mention(self):
+        plugin = plugin_main.PetpetPlugin(None)
+        event = _StubEvent()
+        event.get_self_id = lambda: "100001"
+        event.get_sender_id = lambda: "100002"
+        event.get_messages = lambda: [
+            plugin_main.Comp.At(qq="100001", name="Bot"),
+            plugin_main.Comp.Plain("摸头"),
+            plugin_main.Comp.At(qq="100003", name="张三"),
+            plugin_main.Comp.Plain("-- 97432100"),
+            plugin_main.Comp.At(qq="100004", name="李四"),
+        ]
+        targets = await plugin._collect_targets(event, "")
+        self.assertEqual((targets["to_qq"], targets["from_qq"]), ("100003", "100002"))
+
+    async def test_official_id_is_distinct_from_explicit_qq(self):
+        plugin = plugin_main.PetpetPlugin(None)
+        event = _StubEvent()
+        event.get_platform_name = lambda: "qq_official"
+        event.get_sender_id = lambda: "100001"
+        automatic = await plugin._collect_targets(event, "")
+        explicit = await plugin._collect_targets(event, "100001")
+        self.assertEqual((automatic["to_qq"], automatic["from_qq"]), ("", ""))
+        self.assertEqual((explicit["to_qq"], explicit["to_at"]), ("100001", ""))
 
 
 if __name__ == "__main__":

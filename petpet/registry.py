@@ -220,13 +220,32 @@ class Registry:
                     display=display,
                 )
                 self._templates.append(info)
-                self._templates_by_name[d] = info
+                self._templates_by_name[d.casefold()] = info
 
             except Exception as e:
                 logger.warning("[警告] 解析模板失败: %s (%s), 异常: %s", d, json_path, e)
                 continue
 
         return len(self._templates)
+
+    def get(self, name: str) -> Optional[TemplateInfo]:
+        """Look up the stable directory name without applying alias matching."""
+        return self._templates_by_name.get(name.casefold())
+
+    def candidates(self, keyword: str) -> List[TemplateInfo]:
+        """Return exact aliases first, otherwise all substring matches."""
+        keyword = keyword.strip().casefold()
+        if not keyword:
+            return []
+        exact = []
+        partial = []
+        for info in self._templates:
+            aliases = [alias.casefold() for alias in info.aliases]
+            if keyword in aliases:
+                exact.append(info)
+            elif any(keyword in alias for alias in aliases):
+                partial.append(info)
+        return exact or partial
 
     def find(self, key: str) -> Optional[TemplateInfo]:
         """查找模板。
