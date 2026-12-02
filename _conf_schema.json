@@ -2,8 +2,8 @@
   "max_concurrency": {
     "type": "int",
     "default": 3,
-    "description": "最大并发渲染数",
-    "hint": "限制同时进行的图片合成数量，数值过大会占用较多内存与 CPU。"
+    "description": "最大并发图片处理数",
+    "hint": "同时处理的请求数，包含素材下载、解码和渲染。设为正整数，默认 3。"
   },
   "avatar_size": {
     "type": "int",

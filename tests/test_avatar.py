@@ -6,22 +6,119 @@
 
 import asyncio
 import io
+from pathlib import Path
+import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
 from petpet.avatar import (
     AvatarCache,
+    decode_image,
     fetch_avatar_by_qq,
     fetch_avatar_image,
     fetch_image_bytes,
     to_rgba_image,
 )
+from petpet.media import (
+    MAX_INPUT_BYTES,
+    MediaError,
+    MediaLimitError,
+    PublicResolver,
+    download_image,
+    read_image_reference,
+    run_image_worker,
+)
 
 
 class TestAvatarOffline(unittest.IsolatedAsyncioTestCase):
     """纯离线单元测试用例集合。"""
+
+    def test_input_limits_before_file_read_and_decode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            file = root / "large.png"
+            with file.open("wb") as stream:
+                stream.truncate(MAX_INPUT_BYTES + 1)
+            with self.assertRaises(MediaLimitError):
+                read_image_reference(file.as_uri(), (root,))
+            with self.assertRaises(MediaError):
+                read_image_reference(file.as_uri(), ())
+
+        # Lower the pixel limit so exercising the check needs only a tiny fixture.
+        buffer = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, format="PNG")
+        with patch(f"{decode_image.__module__}.MAX_INPUT_PIXELS", 63):
+            with self.assertRaises(MediaLimitError):
+                decode_image(buffer.getvalue())
+
+    async def test_download_stops_at_stream_limit(self):
+        async def chunks(_):
+            yield b"1234"
+            yield b"5678"
+            self.fail("download continued after exceeding its limit")
+
+        session = MagicMock()
+        response = session.get.return_value.__aenter__.return_value
+        response.status = 200
+        response.headers = {}
+        response.content_length = None
+        response.content.iter_chunked = chunks
+        with self.assertRaises(MediaLimitError):
+            await download_image("https://example.com/image.png", session=session, max_bytes=6)
+
+    async def test_download_checks_each_redirect_and_dns_resolution(self):
+        session = MagicMock()
+        response = session.get.return_value.__aenter__.return_value
+        response.status = 302
+        response.headers = {"Location": "http://127.0.0.1/image.png"}
+        with self.assertRaises(MediaError):
+            await download_image("https://example.com/image.png", session=session)
+        session.get.assert_called_once()
+
+        resolve = AsyncMock(return_value=[(2, 1, 6, "", ("192.168.1.10", 443))])
+        with patch.object(asyncio.get_running_loop(), "getaddrinfo", resolve):
+            with self.assertRaises(MediaError):
+                await PublicResolver().resolve("example.com", 443)
+
+    async def test_download_total_timeout(self):
+        session = MagicMock()
+
+        async def slow_response():
+            await asyncio.sleep(1)
+
+        session.get.return_value.__aenter__ = AsyncMock(side_effect=slow_response)
+        with self.assertRaisesRegex(MediaError, "超时"):
+            await download_image("https://example.com/image.png", session=session, timeout=0.01)
+
+    async def test_cancelled_worker_keeps_slot_until_thread_exits(self):
+        slot = asyncio.Semaphore(1)
+        ready = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def work():
+            loop.call_soon_threadsafe(ready.set)
+            release.wait(2)
+
+        async def use_slot():
+            async with slot:
+                await run_image_worker(work)
+
+        task = asyncio.create_task(use_slot())
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=2)
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertTrue(slot.locked())
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(slot.locked())
 
     def test_to_rgba_image_png(self) -> None:
         """测试对合法的自造 PNG 字节解码为 RGBA 图像且尺寸一致。"""

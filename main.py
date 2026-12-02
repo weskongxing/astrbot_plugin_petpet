@@ -12,14 +12,16 @@ import re
 import random as _random
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.star import Context, Star, StarTools, register
+from astrbot.api.star import Context, Star, register
 import astrbot.api.message_components as Comp
 
-from .petpet.avatar import AvatarCache, fetch_avatar_image, to_rgba_image
+from .petpet.avatar import AvatarCache, decode_image, fetch_avatar_image
+from .petpet.media import MediaError, download_image, open_image_session, read_image_reference, run_image_worker
 from .petpet.dispatch import (
     COMMAND_NAMES,
     DEFAULT_PREFIXES,
@@ -280,7 +282,14 @@ class PetpetPlugin(Star):
         super().__init__(context)
         self.config = config if config is not None else {}
 
-        self._semaphore = asyncio.Semaphore(self._cfg_int("max_concurrency", 3))
+        try:
+            max_concurrency = int(self._cfg_get("max_concurrency", 3))
+            if max_concurrency < 1:
+                raise ValueError("max_concurrency must be positive")
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("[petpet] max_concurrency 无效，使用默认值 3")
+            max_concurrency = 3
+        self._semaphore = asyncio.Semaphore(max_concurrency)
         self._cache = AvatarCache(
             max_items=self._cfg_int("avatar_cache_size", 256),
             ttl=self._cfg_int("avatar_cache_ttl", 1800),
@@ -353,7 +362,7 @@ class PetpetPlugin(Star):
     # ------------------------------------------------------------------
     async def initialize(self) -> None:
         """插件加载后的异步初始化钩子。"""
-        self.logger.info(
+        logger.info(
             "[petpet] 插件初始化完成，模板总数 %s", len(_REGISTRY.all())
         )
 
@@ -361,7 +370,7 @@ class PetpetPlugin(Star):
         """插件卸载或重载时的清理钩子。"""
         self._template_cache.clear()
         self._cache.clear()
-        self.logger.info("[petpet] 插件资源已释放")
+        logger.info("[petpet] 插件资源已释放")
 
     # ------------------------------------------------------------------
     # 指令注册
@@ -541,7 +550,7 @@ class PetpetPlugin(Star):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001 - 顶层兜底，避免中断事件流
-            self.logger.error("[petpet] 处理主指令异常: %s", exc, exc_info=True)
+            logger.error("[petpet] 处理主指令异常: %s", exc, exc_info=True)
             yield event.plain_result("[失败] 生成表情时出现内部错误，请稍后重试。")
 
     async def _handle_template(self, event: AstrMessageEvent, template_name: str):
@@ -563,7 +572,7 @@ class PetpetPlugin(Star):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001 - 顶层兜底，避免中断事件流
-            self.logger.error(
+            logger.error(
                 "[petpet] 处理模板指令 %s 异常: %s", template_name, exc, exc_info=True
             )
             yield event.plain_result("[失败] 生成表情时出现内部错误，请稍后重试。")
@@ -597,7 +606,7 @@ class PetpetPlugin(Star):
                 yield event.plain_result(chunk)
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001
-            self.logger.error("[petpet] 处理列表指令异常: %s", exc, exc_info=True)
+            logger.error("[petpet] 处理列表指令异常: %s", exc, exc_info=True)
             yield event.plain_result("[失败] 生成模板列表时出现内部错误。")
 
     async def _handle_random(self, event: AstrMessageEvent, rest: str = ""):
@@ -622,7 +631,7 @@ class PetpetPlugin(Star):
                 yield result
             event.should_call_llm(False)
         except Exception as exc:  # noqa: BLE001
-            self.logger.error("[petpet] 处理随机指令异常: %s", exc, exc_info=True)
+            logger.error("[petpet] 处理随机指令异常: %s", exc, exc_info=True)
             yield event.plain_result("[失败] 生成随机表情时出现内部错误。")
 
     # ------------------------------------------------------------------
@@ -656,7 +665,7 @@ class PetpetPlugin(Star):
         try:
             messages = list(event.get_messages() or [])
         except Exception as exc:  # noqa: BLE001 - 消息链读取失败时降级
-            self.logger.warning("[petpet] 读取消息链失败: %s", exc)
+            logger.warning("[petpet] 读取消息链失败: %s", exc)
 
         ats: List[Tuple[str, str]] = []
         direct_images: List[Any] = []
@@ -718,41 +727,22 @@ class PetpetPlugin(Star):
             result["from_name"] = sender_name or "ta"
         return result
 
-    async def _load_component_image(self, comp: Any):
-        """把消息组件中的图片加载为 PIL 图像。
+    def _read_local_image(self, reference: str):
+        from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
-        Args:
-            comp: Comp.Image 组件。
+        roots = (Path(get_astrbot_temp_path()).resolve(),)
+        return decode_image(read_image_reference(reference, roots), self._avatar_side)
 
-        Returns:
-            PIL RGBA 图像；失败返回 None。
-        """
-        url = getattr(comp, "url", None) or ""
-        path = ""
-        try:
-            path = await comp.convert_to_file_path()
-        except Exception as exc:  # noqa: BLE001 - 不同适配器行为不一致
-            self.logger.warning("[petpet] 图片组件转本地路径失败: %s", exc)
+    async def _load_component_image(self, comp: Any, session):
+        reference = getattr(comp, "url", None) or getattr(comp, "file", None) or getattr(comp, "path", None)
+        if not isinstance(reference, str) or not reference:
+            raise MediaError("消息中没有可读取的图片来源。")
+        if reference.lower().startswith(("http://", "https://")):
+            data = await download_image(reference, session=session)
+            return await run_image_worker(decode_image, data, self._avatar_side)
+        return await run_image_worker(self._read_local_image, reference)
 
-        if path and os.path.isfile(path):
-            try:
-                with open(path, "rb") as handle:
-                    data = handle.read()
-                image = to_rgba_image(data, self._avatar_side)
-                if image is not None:
-                    return image
-            except OSError as exc:
-                self.logger.warning("[petpet] 读取本地图片失败: %s", exc)
-
-        if isinstance(url, str) and url.startswith("http"):
-            return await fetch_avatar_image(
-                url=url,
-                cache=self._cache,
-                target=self._avatar_side,
-            )
-        return None
-
-    async def _build_images(self, targets: Dict[str, Any]) -> Dict[str, Any]:
+    async def _build_images(self, targets: Dict[str, Any], session) -> Dict[str, Any]:
         """根据目标解析结果构造渲染所需的图像字典。
 
         Args:
@@ -765,7 +755,7 @@ class PetpetPlugin(Star):
 
         to_image = targets.get("to_image")
         if to_image is not None:
-            loaded = await self._load_component_image(to_image)
+            loaded = await self._load_component_image(to_image, session)
             if loaded is not None:
                 images["to"] = loaded
         elif targets.get("to_qq"):
@@ -774,13 +764,15 @@ class PetpetPlugin(Star):
                 cache=self._cache,
                 size=self._cfg_int("avatar_size", 640),
                 target=self._avatar_side,
+                session=session,
+                strict=True,
             )
             if loaded is not None:
                 images["to"] = loaded
 
         from_image = targets.get("from_image")
         if from_image is not None:
-            loaded = await self._load_component_image(from_image)
+            loaded = await self._load_component_image(from_image, session)
             if loaded is not None:
                 images["from"] = loaded
         elif targets.get("from_qq"):
@@ -789,6 +781,8 @@ class PetpetPlugin(Star):
                 cache=self._cache,
                 size=self._cfg_int("avatar_size", 640),
                 target=self._avatar_side,
+                session=session,
+                strict="to" not in images,
             )
             if loaded is not None:
                 images["from"] = loaded
@@ -862,37 +856,37 @@ class PetpetPlugin(Star):
         Yields:
             需要发送的消息结果。
         """
-        started = time.time()
-        targets = await self._collect_targets(event, rest_text)
-        images = await self._build_images(targets)
-        if not images:
-            yield event.plain_result(
-                "[失败] 没有取到可用的头像或图片。请 @ 一位群友、回复带图消息，"
-                "或直接附带一张图片后再试。"
-            )
+        if self._semaphore.locked():
+            yield event.plain_result("[提示] 表情生成繁忙，请稍后重试。")
             return
-
-        text_context = {
-            "to": targets.get("to_name") or "ta",
-            "from": targets.get("from_name") or "ta",
-            "group": str(event.get_group_id() or "本群"),
-            "bot": str(event.get_self_id() or "机娘"),
-            "txt1": targets.get("to_name") or "ta",
-            "txt2": targets.get("from_name") or "ta",
-        }
-
+        started = time.monotonic()
         try:
             async with self._semaphore:
-                result = await asyncio.to_thread(
-                    self._render_sync, info, images, text_context
-                )
+                targets = await self._collect_targets(event, rest_text)
+                async with open_image_session() as session:
+                    images = await self._build_images(targets, session)
+                if not images:
+                    raise MediaError("没有取到可用的头像或图片。请附带图片或回复带图消息。")
+                text_context = {
+                    "to": targets.get("to_name") or "ta",
+                    "from": targets.get("from_name") or "ta",
+                    "group": str(event.get_group_id() or "本群"),
+                    "bot": str(event.get_self_id() or "机娘"),
+                    "txt1": targets.get("to_name") or "ta",
+                    "txt2": targets.get("from_name") or "ta",
+                }
+                result = await run_image_worker(self._render_sync, info, images, text_context)
+        except MediaError as exc:
+            logger.debug("[petpet] 素材处理失败：%s", exc)
+            yield event.plain_result(f"[失败] {exc}")
+            return
         except Exception as exc:  # noqa: BLE001 - 渲染失败必须给出友好提示
-            self.logger.error(
+            logger.error(
                 "[petpet] 模板 %s 渲染失败: %s", info.name, exc, exc_info=True
             )
             yield event.plain_result(
-                "[失败] 模板「%s」渲染失败：%s"
-                % (strip_emoji(info.display) or info.name, exc)
+                "[失败] 模板「%s」渲染失败，请稍后重试。"
+                % (strip_emoji(info.display) or info.name)
             )
             return
 
@@ -917,7 +911,7 @@ class PetpetPlugin(Star):
         if self._send_avatar_at and to_qq:
             chain.append(Comp.At(qq=to_qq))
         if self._reply_text:
-            cost = int((time.time() - started) * 1000)
+            cost = int((time.monotonic() - started) * 1000)
             chain.append(
                 Comp.Plain(
                     f" {info.display} | {result.width}x{result.height} | "

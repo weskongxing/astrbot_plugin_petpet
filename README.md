@@ -7,7 +7,7 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.17.0-green.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
 [![Templates](https://img.shields.io/badge/templates-148-orange.svg)](docs/template_list.txt)
 [![Tests](https://img.shields.io/badge/tests-65%20passed-brightgreen.svg)](tests)
 
@@ -186,14 +186,14 @@ Plugin astrbot_plugin_petpet (v1.2.0) by weskongxing: ...
 | --- | --- | --- |
 | pillow | >= 10.0.0 | 图像解码、合成与 GIF 编码 |
 | numpy | >= 1.24.0 | 透视变形与像素级合成 |
-| httpx | >= 0.27.0 | 异步拉取头像与图片 |
+| aiohttp | >= 3.10.0 | 异步拉取头像与图片 |
 
 以上依赖在 AstrBot 官方镜像中默认已安装，通常无需手动处理。
 
 ### 4.5 运行环境要求
 
 - AstrBot >= 4.17.0
-- Python >= 3.9（在 AstrBot 4.28.2 / Python 3.12 与 AstrBot 4.29.0 / Python 3.12 上均已实测通过）
+- Python >= 3.12
 - 容器或主机需能访问腾讯头像 CDN `q1.qlogo.cn` / `q2.qlogo.cn`（仅 QQ 平台头像拉取需要）
 - 建议系统安装中文字体（如 Noto Sans CJK），否则含中文文本的模板可能显示为方块
 

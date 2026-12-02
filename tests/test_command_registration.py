@@ -387,5 +387,17 @@ class TestListOutput(unittest.TestCase):
         self.assertIn("没有匹配", chunks[0])
 
 
+class TestPluginLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_with_legacy_star_and_invalid_concurrency(self):
+        for value in (0, -1, "invalid"):
+            with self.subTest(value=value):
+                plugin = plugin_main.PetpetPlugin(None, {"max_concurrency": value})
+                await plugin.initialize()
+                for _ in range(3):
+                    await plugin._semaphore.acquire()
+                self.assertTrue(plugin._semaphore.locked())
+                await plugin.terminate()
+
+
 if __name__ == "__main__":
     unittest.main()
