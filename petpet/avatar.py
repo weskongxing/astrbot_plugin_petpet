@@ -70,7 +70,7 @@ async def fetch_avatar_by_qq(
 ) -> Optional[bytes]:
     """根据 QQ 号拉取头像原始字节流。
 
-    依次尝试 q1.qlogo.cn 与 q2.qlogo.cn，任一个返回 200 且内容长度大于 100 字节即返回其字节流。
+    优先请求 q1.qlogo.cn，连接或响应失败时尝试 q2.qlogo.cn。
     校验 qq 必须为 5-12 位的纯数字字符串，不符合时直接返回 None。
     失败一律返回 None，不抛出异常。
 
@@ -95,15 +95,13 @@ async def _download_qq(
 ) -> bytes:
     if not isinstance(qq, str) or not qq.isascii() or not qq.isdigit() or not 5 <= len(qq) <= 12:
         raise MediaError("未取得可用于拉取头像的 QQ 号。")
-    last_error = None
-    for host in ("q1.qlogo.cn", "q2.qlogo.cn"):
-        try:
-            return await download_image(
-                f"https://{host}/g?b=qq&nk={qq}&s={size}", session=session, timeout=timeout,
-            )
-        except MediaError as exc:
-            last_error = exc
-    raise last_error
+    path = f"/g?b=qq&nk={qq}&s={size}"
+    try:
+        return await download_image(f"https://q1.qlogo.cn{path}", session=session, timeout=timeout)
+    except MediaLimitError:
+        raise
+    except MediaError:
+        return await download_image(f"https://q2.qlogo.cn{path}", session=session, timeout=timeout)
 
 
 def to_rgba_image(data: bytes, target: int = 0) -> Optional[Image.Image]:

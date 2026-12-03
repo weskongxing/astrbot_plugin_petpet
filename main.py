@@ -10,6 +10,7 @@ import asyncio
 import os
 import re
 import random as _random
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -21,7 +22,14 @@ from astrbot.api.star import Context, Star, register
 import astrbot.api.message_components as Comp
 
 from .petpet.avatar import AvatarCache, decode_image, fetch_avatar_image
-from .petpet.media import MediaError, download_image, open_image_session, read_image_reference, run_image_worker
+from .petpet.media import (
+    MediaError,
+    download_image,
+    open_image_session,
+    read_image_reference,
+    run_image_worker,
+    wait_image_task,
+)
 from .petpet.dispatch import (
     COMMAND_NAMES,
     DEFAULT_PREFIXES,
@@ -41,6 +49,7 @@ from .petpet.render_v1 import render_v1
 from .petpet.render_v4 import render_v4
 from .petpet.template_v1 import load_template_v1
 from .petpet.template_v4 import load_template_v4
+from .petpet.types import TemplateV4
 
 PLUGIN_NAME = "astrbot_plugin_petpet"
 
@@ -290,6 +299,10 @@ class PetpetPlugin(Star):
             ttl=self._cfg_int("avatar_cache_ttl", 1800),
         )
         self._template_cache: "OrderedDict[str, Any]" = OrderedDict()
+        self._template_lock = threading.Lock()
+        self._session = None
+        self._stopping = False
+        self._avatar_tasks: dict[tuple[str, int], asyncio.Task] = {}
         self._template_cache_size = max(1, self._cfg_int("template_cache_size", 4))
         self._avatar_side = max(0, self._cfg_int("avatar_max_side", 640))
         self._reply_text = self._cfg_bool("reply_with_text", True)
@@ -363,9 +376,29 @@ class PetpetPlugin(Star):
 
     async def terminate(self) -> None:
         """插件卸载或重载时的清理钩子。"""
-        self._template_cache.clear()
+        self._stopping = True
+        tasks = list(self._avatar_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+        await run_image_worker(self._clear_template_cache)
         self._cache.clear()
         logger.info("[petpet] 插件资源已释放")
+
+    def _clear_template_cache(self) -> None:
+        with self._template_lock:
+            self._template_cache.clear()
+
+    def _image_session(self):
+        if self._stopping:
+            raise MediaError("插件正在重载，请稍后重试。")
+        if self._session is None:
+            self._session = open_image_session()
+        return self._session
 
     # ------------------------------------------------------------------
     # 指令注册
@@ -739,7 +772,9 @@ class PetpetPlugin(Star):
         return decode_image(read_image_reference(reference, roots), self._avatar_side)
 
     async def _load_component_image(self, comp: Any, session):
-        reference = getattr(comp, "url", None) or getattr(comp, "file", None) or getattr(comp, "path", None)
+        reference = (
+            getattr(comp, "url", None) or getattr(comp, "file", None) or getattr(comp, "path", None)
+        )
         if not isinstance(reference, str) or not reference:
             raise MediaError("消息中没有可读取的图片来源。")
         if reference.lower().startswith(("http://", "https://")):
@@ -747,57 +782,77 @@ class PetpetPlugin(Star):
             return await run_image_worker(decode_image, data, self._avatar_side)
         return await run_image_worker(self._read_local_image, reference)
 
-    async def _build_images(self, targets: Dict[str, Any], session) -> Dict[str, Any]:
-        """根据目标解析结果构造渲染所需的图像字典。
+    async def _fetch_qq(self, qq: str):
+        size = self._cfg_int("avatar_size", 640)
+        key = (qq, size)
+        task = self._avatar_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(fetch_avatar_image(
+                qq=qq, cache=self._cache, size=size, target=self._avatar_side,
+                session=self._image_session(), strict=True,
+            ))
+            self._avatar_tasks[key] = task
+        try:
+            return await wait_image_task(task)
+        finally:
+            if self._avatar_tasks.get(key) is task:
+                self._avatar_tasks.pop(key)
 
-        Args:
-            targets: _collect_targets 的返回值。
+    @staticmethod
+    def _required_images(template) -> set[str]:
+        if isinstance(template, TemplateV4):
+            return {slot.key for slot in template.avatars}
+        keys = set()
+        for element in template.elements:
+            if element.type != "image":
+                continue
+            if key := element.raw.get("key"):
+                keys.add(key)
+            keys.update(
+                item.get("key", "from")
+                for item in (element.raw.get("filter") or [])
+                if isinstance(item, dict) and item.get("type") == "mirage"
+            )
+        return keys
 
-        Returns:
-            键为 to、from、random 的图像字典，缺失项不会出现在字典中。
-        """
+    async def _build_images(self, targets: Dict[str, Any], required: set[str]) -> Dict[str, Any]:
+        if not required:
+            return {}
         images: Dict[str, Any] = {}
+        wants_to = bool(required - {"from"})
+        wants_from = bool(required & {"from", "random"})
 
-        to_image = targets.get("to_image")
-        if to_image is not None:
-            loaded = await self._load_component_image(to_image, session)
-            if loaded is not None:
-                images["to"] = loaded
-        elif targets.get("to_qq"):
-            loaded = await fetch_avatar_image(
-                qq=targets["to_qq"],
-                cache=self._cache,
-                size=self._cfg_int("avatar_size", 640),
-                target=self._avatar_side,
-                session=session,
-                strict=True,
-            )
-            if loaded is not None:
-                images["to"] = loaded
+        if wants_to:
+            if targets.get("to_image") is not None:
+                images["to"] = await self._load_component_image(
+                    targets["to_image"], self._image_session(),
+                )
+            elif targets.get("to_qq"):
+                images["to"] = await self._fetch_qq(targets["to_qq"])
+        if wants_from or not images:
+            from_qq = targets.get("from_qq")
+            if from_qq and from_qq == targets.get("to_qq") and "to" in images:
+                images["from"] = images["to"]
+            elif from_qq:
+                try:
+                    images["from"] = await self._fetch_qq(from_qq)
+                except MediaError:
+                    if not images:
+                        raise
+            elif not images and targets.get("to_image") is not None:
+                images["to"] = await self._load_component_image(
+                    targets["to_image"], self._image_session(),
+                )
+            elif not images and targets.get("to_qq") and not wants_to:
+                images["to"] = await self._fetch_qq(targets["to_qq"])
 
-        from_image = targets.get("from_image")
-        if from_image is not None:
-            loaded = await self._load_component_image(from_image, session)
-            if loaded is not None:
-                images["from"] = loaded
-        elif targets.get("from_qq"):
-            loaded = await fetch_avatar_image(
-                qq=targets["from_qq"],
-                cache=self._cache,
-                size=self._cfg_int("avatar_size", 640),
-                target=self._avatar_side,
-                session=session,
-                strict="to" not in images,
-            )
-            if loaded is not None:
-                images["from"] = loaded
-
-        if "from" not in images and "to" in images:
-            images["from"] = images["to"]
-        if "to" not in images and "from" in images:
-            images["to"] = images["from"]
-        if images:
+        if not images:
+            raise MediaError("没有取到可用的头像或图片。请附带图片或回复带图消息。")
+        default = images.get("to") or images.get("from")
+        if "random" in required:
             images["random"] = _random.choice(list(images.values()))
+        for key in required:
+            images.setdefault(key, default)
         return images
 
     # ------------------------------------------------------------------
@@ -812,41 +867,38 @@ class PetpetPlugin(Star):
         Returns:
             已解析的 TemplateV4 或 TemplateV1 对象。
         """
-        cached = self._template_cache.get(info.path)
-        if cached is not None:
-            self._template_cache.move_to_end(info.path)
-            return cached
-
-        if info.format == "v1":
-            template = load_template_v1(info.path, info.name)
-        else:
-            template = load_template_v4(info.path, info.name)
-
-        self._template_cache[info.path] = template
-        while len(self._template_cache) > self._template_cache_size:
-            self._template_cache.popitem(last=False)
-        return template
+        with self._template_lock:
+            if self._stopping:
+                raise MediaError("插件正在重载，请稍后重试。")
+            cached = self._template_cache.get(info.path)
+            if cached is not None:
+                self._template_cache.move_to_end(info.path)
+                return cached
+            loader = load_template_v1 if info.format == "v1" else load_template_v4
+            template = loader(info.path, info.name)
+            self._template_cache[info.path] = template
+            if len(self._template_cache) > self._template_cache_size:
+                self._template_cache.popitem(last=False)
+            return template
 
     def _render_sync(
         self,
-        info: TemplateInfo,
+        template,
         images: Dict[str, Any],
         text_context: Dict[str, str],
     ):
         """同步渲染入口，供线程池调用。
 
         Args:
-            info: 模板索引信息。
+            template: 已加载的模板。
             images: 头像图像字典。
             text_context: 文本变量上下文。
 
         Returns:
             渲染产物 RenderResult。
         """
-        template = self._load_template(info)
-        if info.format == "v1":
-            return render_v1(template, images, text_context)
-        return render_v4(template, images, text_context)
+        renderer = render_v4 if isinstance(template, TemplateV4) else render_v1
+        return renderer(template, images, text_context)
 
     async def _render_and_send(
         self, event: AstrMessageEvent, info: TemplateInfo, rest_text: str,
@@ -868,11 +920,9 @@ class PetpetPlugin(Star):
         started = time.monotonic()
         try:
             async with self._semaphore:
+                template = await run_image_worker(self._load_template, info)
                 targets = await self._collect_targets(event, rest_text)
-                async with open_image_session() as session:
-                    images = await self._build_images(targets, session)
-                if not images:
-                    raise MediaError("没有取到可用的头像或图片。请附带图片或回复带图消息。")
+                images = await self._build_images(targets, self._required_images(template))
                 text_context = {
                     "to": targets.get("to_name") or "ta",
                     "from": targets.get("from_name") or "ta",
@@ -885,7 +935,7 @@ class PetpetPlugin(Star):
                         text_context[f"txt{index + 1}"] = caption
                 if captions and captions[0]:
                     text_context["raw"] = captions[0]
-                result = await run_image_worker(self._render_sync, info, images, text_context)
+                result = await run_image_worker(self._render_sync, template, images, text_context)
         except MediaError as exc:
             logger.debug("[petpet] 素材处理失败：%s", exc)
             yield event.plain_result(f"[失败] {exc}")

@@ -6,7 +6,7 @@ import unittest
 from typing import Dict
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops, ImageSequence
 
 from petpet.render_v1 import render_v1
 from petpet.template_v1 import load_template_v1
@@ -58,6 +58,35 @@ class TestRenderV1(unittest.TestCase):
                 len(tmpl.elements) > 0 or len(tmpl.frames) > 0,
                 f"[失败] 模板 {name} 的 elements 与 frames 均为空",
             )
+
+    def test_dual_format_background_and_caption(self):
+        for name in ("certificate", "sad_news"):
+            with self.subTest(template=name):
+                directory = os.path.join(self.data_dir, name)
+                template = load_template_v1(directory)
+                default = render_v1(template, {})
+                custom = render_v1(template, {}, {"raw": "Caption"})
+                with (
+                    Image.open(io.BytesIO(default.data)) as initial,
+                    Image.open(io.BytesIO(custom.data)) as edited,
+                    Image.open(os.path.join(directory, "0.png")) as background,
+                ):
+                    self.assertEqual(initial.size, background.size)
+                    self.assertEqual(edited.convert("RGB").getpixel((0, 0)), background.convert("RGB").getpixel((0, 0)))
+                    changed = ImageChops.difference(initial.convert("RGB"), edited.convert("RGB")).getbbox()
+                    self.assertIsNotNone(changed)
+
+    def test_dual_format_animated_overlay_has_expected_timeline(self):
+        for name, size, count, delay in (("control", (480, 300), 17, 70), ("cum", (200, 125), 13, 100)):
+            with self.subTest(template=name):
+                template = load_template_v1(os.path.join(self.data_dir, name))
+                image = Image.new("RGBA", (160, 100), (244, 28, 28, 255))
+                result = render_v1(template, {"to": image})
+                self.assertEqual((result.width, result.height, result.frames), (*size, count))
+                with Image.open(io.BytesIO(result.data)) as animation:
+                    self.assertEqual(animation.format, "GIF")
+                    self.assertEqual(animation.n_frames, count)
+                    self.assertEqual(sum(frame.info["duration"] for frame in ImageSequence.Iterator(animation)), count * delay)
 
     def test_02_render_all_templates_and_save(self) -> None:
         """测试 10 个模板全部真实渲染，断言尺寸与数据非空，并将产物保存至 tests/out_v1/。"""

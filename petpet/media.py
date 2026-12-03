@@ -34,8 +34,11 @@ def _check_size(size: int, limit: int = MAX_INPUT_BYTES) -> None:
 
 def _public_ip(host: str) -> bool:
     address = ipaddress.ip_address(host)
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            address = address.ipv4_mapped
+        elif address.scope_id or address.is_site_local or address.sixtofour or address.teredo:
+            return False
     return address.is_global and not address.is_multicast
 
 
@@ -82,6 +85,7 @@ def open_image_session() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(resolver=PublicResolver()),
         headers={"User-Agent": "AstrBotPetpet/1.2", "Accept-Encoding": "identity"},
+        cookie_jar=aiohttp.DummyCookieJar(),
         auto_decompress=False,
         trust_env=False,
     )
@@ -159,7 +163,10 @@ def read_image_reference(reference: str, roots: tuple[Path, ...]) -> bytes:
 
 async def run_image_worker(func, *args):
     """Keep the caller's processing slot occupied until its thread finishes."""
-    task = asyncio.create_task(asyncio.to_thread(func, *args))
+    return await wait_image_task(asyncio.create_task(asyncio.to_thread(func, *args)))
+
+
+async def wait_image_task(task: asyncio.Task):
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

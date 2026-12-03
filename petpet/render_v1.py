@@ -3,8 +3,8 @@ from __future__ import annotations
 import ast
 import io
 import logging
-import math
 import os
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -555,7 +555,7 @@ def _mirage_filter(cover_img: Image.Image, inner_img: Image.Image) -> Image.Imag
     return Image.fromarray(out_arr, "RGBA")
 
 
-def _load_font(size: int, font_name: Optional[str] = None) -> ImageFont.FreeTypeFont:
+def _load_font(size: int, font_name: Optional[str] = None, style=()) -> ImageFont.FreeTypeFont:
     """加载指定字号与名称的字体。找不到时优雅降级。
 
     Args:
@@ -567,7 +567,7 @@ def _load_font(size: int, font_name: Optional[str] = None) -> ImageFont.FreeType
     """
     if _ext_load_font is not None:
         try:
-            return _ext_load_font(size, font_name)
+            return _ext_load_font(size, font_name, style)
         except Exception:
             pass
 
@@ -576,8 +576,6 @@ def _load_font(size: int, font_name: Optional[str] = None) -> ImageFont.FreeType
     # 尝试在本地已知字体目录检索
     search_dirs = [
         os.path.join(os.path.dirname(__file__), "..", "data", "xmmt.dituon.petpet", "fonts"),
-        "D:/develop/astrbot_plugin_petpet/data/xmmt.dituon.petpet/fonts",
-        "data/xmmt.dituon.petpet/fonts",
     ]
 
     target_files = []
@@ -710,9 +708,34 @@ def render_v1(
     from_w = from_img.width if from_img else 200
     from_h = from_img.height if from_img else 200
 
+    # Load each local source once. Background images define the output canvas.
+    root = Path(template.path).resolve()
+    sources: Dict[int, List[Image.Image]] = {}
+    background = []
+    for index, element in enumerate(template.elements):
+        if element.type not in {"image", "background"} or not element.raw.get("src"):
+            continue
+        source = (root / element.raw["src"]).resolve()
+        if not source.is_relative_to(root):
+            raise ValueError("模板图层引用了模板目录之外的文件")
+        if source == root and template.frames:
+            sources[index] = template.frames
+        elif source.is_dir():
+            sources[index] = _load_dir_frames(str(source))
+        elif source.is_file():
+            with Image.open(source) as asset:
+                sources[index] = [asset.convert("RGBA")]
+        if element.type == "background":
+            background = sources.get(index, [])
+            if not background:
+                raise ValueError("模板背景图不可用")
+
     # 1. 计算画布尺寸
-    canvas_w = _eval_canvas_dimension(template.canvas_width, to_w, to_h, from_w, from_h)
-    canvas_h = _eval_canvas_dimension(template.canvas_height, to_w, to_h, from_w, from_h)
+    if background:
+        canvas_w, canvas_h = background[0].size
+    else:
+        canvas_w = _eval_canvas_dimension(template.canvas_width, to_w, to_h, from_w, from_h)
+        canvas_h = _eval_canvas_dimension(template.canvas_height, to_w, to_h, from_w, from_h)
 
     # 2. 计算画布底色
     canvas_bg_color = _parse_color(template.canvas_color)
@@ -723,11 +746,13 @@ def render_v1(
 
     if template.type == "image":
         total_frames = 1
+    elif background:
+        total_frames = len(background)
     else:
         if isinstance(canvas_explicit_length, int) and canvas_explicit_length > 0:
             total_frames = canvas_explicit_length
         else:
-            candidates = [template.frame_count]
+            candidates = [template.frame_count, *(len(frames) for frames in sources.values())]
             raw_delays = getattr(template, "_raw_delays", None)
             if raw_delays:
                 candidates.append(len(raw_delays))
@@ -760,16 +785,8 @@ def render_v1(
     else:
         durations = template.delay if template.delay > 0 else 65
 
-    # 预加载所有 element 可能引用的目录帧图
-    elem_dir_frames: Dict[int, List[Image.Image]] = {}
-    for idx, elem in enumerate(template.elements):
-        if elem.type == "image":
-            src = elem.raw.get("src")
-            if src:
-                src_path = os.path.normpath(os.path.join(template.path, src))
-                if os.path.isdir(src_path):
-                    elem_dir_frames[idx] = _load_dir_frames(src_path)
-
+    if canvas_w * canvas_h > 16_000_000 or canvas_w * canvas_h * total_frames > 64_000_000:
+        raise ValueError("新模板渲染画布超过像素预算")
     rendered_frames: List[Image.Image] = []
 
     # 5. 逐帧合成
@@ -788,29 +805,19 @@ def render_v1(
                 continue
 
             # A. 图像元素渲染
-            if elem.type == "image":
+            if elem.type == "background":
+                frames = sources.get(elem_idx, [])
+                if frames:
+                    canvas_frame.alpha_composite(frames[(frame_idx - start) % len(frames)])
+            elif elem.type == "image":
                 curr_img: Optional[Image.Image] = None
 
                 # 获取图源
                 key = raw.get("key")
-                src = raw.get("src")
-
                 if key and key in images:
-                    curr_img = images[key].convert("RGBA").copy()
-                elif src:
-                    src_path = os.path.normpath(os.path.join(template.path, src))
-                    if elem_idx in elem_dir_frames:
-                        df_list = elem_dir_frames[elem_idx]
-                        if df_list:
-                            # 相对 start 的帧偏移
-                            offset_i = (frame_idx - start) % len(df_list)
-                            curr_img = df_list[offset_i].copy()
-                    elif os.path.isfile(src_path):
-                        try:
-                            with Image.open(src_path) as s_img:
-                                curr_img = s_img.convert("RGBA").copy()
-                        except Exception:
-                            curr_img = None
+                    curr_img = images[key].convert("RGBA")
+                elif frames := sources.get(elem_idx):
+                    curr_img = frames[(frame_idx - start) % len(frames)].copy()
 
                 if curr_img is None:
                     continue
@@ -973,9 +980,13 @@ def render_v1(
                 ty = _eval_coord_value(coords[1], canvas_w, canvas_h, is_w=False) if len(coords) > 1 else 0.0
                 max_width = _eval_coord_value(coords[2], canvas_w, canvas_h, is_w=True) if len(coords) > 2 else 0.0
 
-                font_size = int(raw.get("size", 32))
+                font_size = int(raw.get("size", raw.get("max_size", 32)))
+                min_size = max(1, int(raw.get("min_size", 1)))
                 font_name = raw.get("font")
-                font = _load_font(font_size, font_name)
+                style = raw.get("style") or ()
+                if isinstance(style, str):
+                    style = (style,)
+                font = _load_font(max(min_size, font_size), font_name, style)
 
                 # zoom 自适应缩小字号
                 wrap_mode = str(raw.get("wrap", "")).lower()
@@ -985,8 +996,8 @@ def render_v1(
                     text_w = bbox[2] - bbox[0]
                     if text_w > max_width and text_w > 0:
                         scale = max_width / text_w
-                        font_size = max(1, int(round(font_size * scale)))
-                        font = _load_font(font_size, font_name)
+                        font_size = max(min_size, int(round(font_size * scale)))
+                        font = _load_font(font_size, font_name, style)
 
                 color_tuple = _parse_color(raw.get("color", "#000000"))
                 stroke_color_tuple = _parse_color(raw.get("strokeColor") or raw.get("stroke_color")) if (raw.get("strokeColor") or raw.get("stroke_color")) else None

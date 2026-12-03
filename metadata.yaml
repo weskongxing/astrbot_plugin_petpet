@@ -7,11 +7,6 @@ repo: https://github.com/weskongxing/astrbot_plugin_petpet
 astrbot_version: ">=4.17.0"
 support_platforms:
   - aiocqhttp
-  - qq_official
-  - telegram
-  - discord
-  - slack
-  - wechat
 help: |
   用法一：/摸头 @群友
   用法二：/petpet 模板名 @群友

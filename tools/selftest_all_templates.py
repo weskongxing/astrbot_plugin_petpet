@@ -1,7 +1,7 @@
 """离线全量模板自检脚本。
 
 对 data/xmmt.dituon.petpet 下的全部模板逐个执行「解析 + 渲染」，
-验证没有任何模板会导致异常，并输出耗时与产物统计。
+打开编码后的产物验证格式、尺寸与帧数，并输出耗时与产物统计。
 
 用法：
     python tools/selftest_all_templates.py [--data-dir <路径>] [--out <目录>] [--save]
@@ -15,7 +15,7 @@ import time
 import traceback
 from typing import Any, Dict, List, Tuple
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageSequence
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -63,6 +63,9 @@ def run(data_dir: str, out_dir: str, save: bool) -> int:
     registry = Registry(data_dir)
     total = registry.load()
     print(f"[信息] 扫描到模板 {total} 个，目录 {data_dir}")
+    if not total:
+        print("[失败] 没有发现可验证的模板")
+        return 1
 
     to_image = make_avatar((200, 40, 40))
     from_image = make_avatar((40, 80, 200))
@@ -92,6 +95,16 @@ def run(data_dir: str, out_dir: str, save: bool) -> int:
                 result = render_v4(template, images, text_context)
             if not result or not result.data:
                 raise RuntimeError("渲染结果为空")
+            expected = "GIF" if template.type.lower() == "gif" else "PNG"
+            with Image.open(io.BytesIO(result.data)) as image:
+                if image.format != expected or image.size != (result.width, result.height):
+                    raise RuntimeError(f"产物实际格式或尺寸与预期不符: {image.format} {image.size}")
+                frames = 0
+                for frame in ImageSequence.Iterator(image):
+                    frame.load()
+                    frames += 1
+                if not 1 <= frames <= result.frames or (expected == "PNG" and frames != 1):
+                    raise RuntimeError(f"产物帧数异常: {frames} / {result.frames}")
             total_bytes += len(result.data)
             if save:
                 with open(os.path.join(out_dir, f"{info.name}.{result.ext}"), "wb") as handle:

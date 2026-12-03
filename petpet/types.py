@@ -81,6 +81,7 @@ class AvatarSlotV4:
     crop: Optional[Tuple[float, float, float, float]] = None
     crop_type: str = "NONE"
     avatar_on_top: bool = True
+    raw_position: Any = None
 
 
 @dataclass
@@ -98,7 +99,7 @@ class TextSlotV4:
         wrap: 换行模式，ZOOM / BREAK 或 None。
         style: 字体风格列表，BOLD / ITALIC。
         position: 垂直定位关键字。
-        greedy: 是否贪婪占满宽度。
+        greedy: 是否使用整段输入替换首个旧版文案变量。
         stroke_color: 描边颜色。
         stroke_size: 描边宽度。
     """
@@ -135,8 +136,10 @@ class TemplateV4:
         in_random_list: 是否参与随机模板。
         canvas_width: 画布宽度。
         canvas_height: 画布高度。
-        frame_count: 背景帧数量。
+        frame_count: 逻辑帧数。优先使用背景图片数量，否则使用配置的背景长度。
         frames: 背景帧图像列表（RGBA）。
+        background_size: 无编号背景图时使用的宽高表达式。
+        background_color: 画布底色。
     """
 
     name: str = ""
@@ -153,6 +156,8 @@ class TemplateV4:
     canvas_height: int = 0
     frame_count: int = 0
     frames: List[Image.Image] = field(default_factory=list)
+    background_size: Optional[Tuple[Any, Any]] = None
+    background_color: str = "transparent"
 
 
 @dataclass

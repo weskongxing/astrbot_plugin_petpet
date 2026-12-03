@@ -6,6 +6,7 @@
 
 import functools
 import os
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -23,6 +24,7 @@ from .imageutil import (
     warp_quad,
 )
 from .text import resolve_text
+from .template_v4 import evaluate_dimension, resolve_avatar_frames
 from .types import AvatarSlotV4, RenderResult, TemplateV4, TextSlotV4
 
 __all__ = ["render_v4"]
@@ -45,6 +47,8 @@ def _parse_color(color_str: str) -> Tuple[int, int, int, int]:
         RGBA 4 元组，范围 0-255。
     """
     s = color_str.strip().lstrip("#")
+    if s.lower() == "transparent":
+        return (0, 0, 0, 0)
     try:
         if len(s) == 6:
             r = int(s[0:2], 16)
@@ -117,8 +121,6 @@ def _draw_avatar_slot(
     images: Dict[str, Image.Image],
     frame_index: int,
     total_frames: int,
-    canvas_w: int,
-    canvas_h: int,
     element_cache: Optional[Dict[Any, Image.Image]] = None,
 ) -> None:
     """在指定帧上绘制单个 AvatarSlotV4 头像元素。
@@ -129,15 +131,12 @@ def _draw_avatar_slot(
         images: 输入头像字典。
         frame_index: 当前帧索引。
         total_frames: 动图总帧数。
-        canvas_w: 画布宽度。
-        canvas_h: 画布高度。
         element_cache: 单次渲染内的元素图像缓存，避免逐帧重复缩放。
     """
     # 获取头像源图
     src = images.get(slot.key)
     if src is None:
         return
-    src = src.convert("RGBA")
 
     # 获取当前帧坐标
     if not slot.frames:
@@ -146,16 +145,19 @@ def _draw_avatar_slot(
     if coord is None:
         return
 
-    # 1. 裁剪
-    if slot.crop and slot.crop_type != "NONE":
-        if slot.crop_type == "PERCENT":
-            src = crop_percent(src, slot.crop, canvas_w, canvas_h)
-        elif slot.crop_type == "PIXEL":
-            src = crop_pixel(src, slot.crop)
-
-    # 2. 风格滤镜
-    if slot.style:
-        src = apply_styles(src, slot.style)
+    source_key = (slot.index, "source")
+    prepared = element_cache.get(source_key) if element_cache is not None else None
+    if prepared is None:
+        prepared = src.convert("RGBA")
+        if slot.crop and slot.crop_type == "PERCENT":
+            prepared = crop_percent(prepared, slot.crop, src.width, src.height)
+        elif slot.crop and slot.crop_type == "PIXEL":
+            prepared = crop_pixel(prepared, slot.crop)
+        if slot.style:
+            prepared = apply_styles(prepared, slot.style)
+        if element_cache is not None:
+            element_cache[source_key] = prepared
+    src = prepared
 
     rw, rh = src.size
     if rw <= 0 or rh <= 0:
@@ -206,6 +208,7 @@ def _draw_avatar_slot(
         return
 
     # 分支 B: DEFORM 5 点坐标模式
+    src = src.copy()
     pts = [tuple(p) for p in coord[:4]]
     anchor = coord[4]
 
@@ -235,6 +238,39 @@ def _draw_avatar_slot(
         paste_rotated(canvas, warped, (dest_x, dest_y), cur_angle, slot.origin)
     else:
         canvas.alpha_composite(warped, (dest_x, dest_y))
+
+
+def _layout_text(slot: TextSlotV4, text_context: Optional[Dict[str, str]], max_w: float | None):
+    text = resolve_text(slot.text, text_context or {}, legacy=True, greedy=slot.greedy)
+    is_bold = "BOLD" in slot.style
+    size = max(8, slot.size)
+    font = _load_font_cached(slot.font, size, is_bold)
+    wrap = (slot.wrap or "").upper()
+    lines = text.splitlines() or [""]
+    if wrap == "ZOOM" and max_w and max_w > 0:
+        width = max(font.getlength(line) for line in lines)
+        if width > max_w:
+            size = max(8, int(size * max_w / width))
+            font = _load_font_cached(slot.font, size, is_bold)
+    if wrap == "BREAK" and max_w and max_w > 0:
+        wrapped = []
+        for line in lines:
+            current = ""
+            for character in line:
+                if current and font.getlength(current + character) > max_w:
+                    wrapped.append(current)
+                    current = ""
+                current += character
+            wrapped.append(current)
+        lines = wrapped
+    return lines, font, int(size * 1.2)
+
+
+def _text_position(slot: TextSlotV4) -> tuple[str, str]:
+    if not slot.position:
+        return "LEFT", "TOP"
+    horizontal, _, vertical = slot.position.partition(" ")
+    return horizontal.upper(), vertical.upper()
 
 
 def _draw_text_slot(
@@ -267,52 +303,33 @@ def _draw_text_slot(
         y = float(coord[1])
         max_w = float(coord[2]) if len(coord) > 2 and coord[2] is not None else None
 
-        text = resolve_text(slot.text, text_context or {}, legacy=True, greedy=slot.greedy)
-        if not text:
-            return
-
-        is_bold = "BOLD" in slot.style
-        current_size = max(8, int(slot.size))
-        font = _load_font_cached(slot.font, current_size, is_bold)
-
-        # 换行与缩放适配
-        wrap_mode = (slot.wrap or "").upper()
-        if wrap_mode == "ZOOM" and max_w and max_w > 0:
-            bbox = font.getbbox(text)
-            text_w = bbox[2] - bbox[0]
-            if text_w > max_w:
-                scale = max_w / float(text_w)
-                current_size = max(8, int(current_size * scale))
-                font = _load_font_cached(slot.font, current_size, is_bold)
-
-        lines = [text]
-        if wrap_mode == "BREAK" and max_w and max_w > 0:
-            lines = []
-            cur_line = ""
-            for ch in text:
-                test_line = cur_line + ch
-                bbox = font.getbbox(test_line)
-                if (bbox[2] - bbox[0]) > max_w and cur_line:
-                    lines.append(cur_line)
-                    cur_line = ch
-                else:
-                    cur_line = test_line
-            if cur_line:
-                lines.append(cur_line)
+        lines, font, line_height = _layout_text(slot, text_context, max_w)
 
         draw = ImageDraw.Draw(canvas)
         fill_color = _parse_color(slot.color)
         stroke_color = _parse_color(slot.stroke_color) if slot.stroke_color else None
         stroke_size = slot.stroke_size if stroke_color else 0
 
-        line_height = int(current_size * 1.2)
         align_mode = (slot.align or "LEFT").upper()
+        horizontal, vertical = _text_position(slot)
+        if horizontal == "CENTER":
+            x += canvas_w / 2
+        elif horizontal == "RIGHT":
+            x += canvas_w
+        if vertical == "CENTER":
+            y += (canvas_h - line_height * len(lines)) / 2
+        elif vertical == "BOTTOM":
+            y += canvas_h - line_height * len(lines)
 
         for line_idx, line in enumerate(lines):
             line_bbox = font.getbbox(line)
             lw = line_bbox[2] - line_bbox[0]
 
-            if align_mode == "CENTER":
+            if horizontal == "CENTER":
+                draw_x = x - lw / 2 - line_bbox[0]
+            elif horizontal == "RIGHT":
+                draw_x = x - lw - line_bbox[0]
+            elif align_mode == "CENTER":
                 if max_w and max_w > 0:
                     draw_x = x + (max_w - lw) / 2.0
                 else:
@@ -340,6 +357,48 @@ def _draw_text_slot(
         pass
 
 
+def _canvas_dimensions(
+    template: TemplateV4, images: Dict[str, Image.Image], text_context: Optional[Dict[str, str]],
+) -> Tuple[int, int]:
+    base = (template.canvas_width or 300, template.canvas_height or 300)
+    if template.background_size is None:
+        return base
+
+    sizes = {}
+    slots = sorted(template.avatars, key=lambda slot: slot.avatar_on_top)
+    for index, slot in enumerate(slots):
+        image = images.get(slot.key)
+        if image is None:
+            continue
+        widths, heights = [0.0], [0.0]
+        for coord in resolve_avatar_frames(slot, image, base):
+            if coord is None:
+                continue
+            if slot.pos_type == "DEFORM":
+                xs, ys = zip(*coord[:4])
+                width, height = max(xs) - min(xs), max(ys) - min(ys)
+            else:
+                width, height = coord[2:4]
+                if not width:
+                    width = height * image.width / image.height
+                if not height:
+                    height = width * image.height / image.width
+            widths.append(width)
+            heights.append(height)
+        sizes[f"avatar{index}Width"] = max(widths)
+        sizes[f"avatar{index}Height"] = max(heights)
+
+    for index, slot in enumerate(template.texts):
+        coord = next((frame for frame in slot.frames if frame is not None), [])
+        max_w = coord[2] if len(coord) > 2 else None
+        lines, font, line_height = _layout_text(slot, text_context, max_w)
+        sizes[f"text{index}Width"] = max(font.getlength(line) for line in lines)
+        sizes[f"text{index}Height"] = line_height * len(lines)
+
+    dimensions = tuple(max(1, round(evaluate_dimension(value, sizes))) for value in template.background_size)
+    return dimensions
+
+
 def render_v4(
     template: TemplateV4,
     images: Dict[str, Image.Image],
@@ -361,24 +420,30 @@ def render_v4(
     Returns:
         渲染产物 RenderResult。
     """
-    canvas_w = template.canvas_width if template.canvas_width > 0 else 300
-    canvas_h = template.canvas_height if template.canvas_height > 0 else 300
+    canvas_w, canvas_h = _canvas_dimensions(template, images, text_context)
+    color = _parse_color(template.background_color)
+    avatars = [
+        replace(slot, frames=resolve_avatar_frames(slot, images[slot.key], (canvas_w, canvas_h)))
+        for slot in template.avatars if slot.key in images
+    ]
     element_cache: Dict[Any, Image.Image] = {}
-    is_image_type = template.type == "IMG" or template.frame_count == 0
+    is_image_type = template.type == "IMG"
 
     # 确定总帧数：若是单图类型只需渲染第 0 帧
     if is_image_type:
         total_frames = 1
     else:
-        total_frames = template.frame_count
+        total_frames = max(1, template.frame_count)
+    if canvas_w * canvas_h > 16_000_000 or canvas_w * canvas_h * total_frames > 64_000_000:
+        raise ValueError("旧模板渲染画布超过像素预算")
 
     # 逐帧合成
     rendered_frames: List[Image.Image] = []
     for i in range(total_frames):
-        frame_canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        frame_canvas = Image.new("RGBA", (canvas_w, canvas_h), color)
 
         # 1. 绘制底层头像
-        for slot in template.avatars:
+        for slot in avatars:
             if not slot.avatar_on_top:
                 _draw_avatar_slot(
                     frame_canvas,
@@ -386,8 +451,6 @@ def render_v4(
                     images,
                     i,
                     total_frames,
-                    canvas_w,
-                    canvas_h,
                     element_cache,
                 )
 
@@ -396,7 +459,7 @@ def render_v4(
             frame_canvas.alpha_composite(template.frames[i])
 
         # 3. 绘制顶层头像
-        for slot in template.avatars:
+        for slot in avatars:
             if slot.avatar_on_top:
                 _draw_avatar_slot(
                     frame_canvas,
@@ -404,8 +467,6 @@ def render_v4(
                     images,
                     i,
                     total_frames,
-                    canvas_w,
-                    canvas_h,
                     element_cache,
                 )
 

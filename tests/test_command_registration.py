@@ -6,11 +6,13 @@
 指令名与别名集合正确、无重复指令名、保留指令未被模板覆盖。
 """
 
+import asyncio
 import os
 import sys
 import types
 import unittest
 from typing import Any, Dict, List, Set, Tuple
+from unittest.mock import AsyncMock, Mock, patch
 
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_PARENT = os.path.dirname(PLUGIN_DIR)
@@ -456,6 +458,36 @@ class TestTemplateEntry(unittest.IsolatedAsyncioTestCase):
         explicit = await plugin._collect_targets(event, "100001")
         self.assertEqual((automatic["to_qq"], automatic["from_qq"]), ("", ""))
         self.assertEqual((explicit["to_qq"], explicit["to_at"]), ("100001", ""))
+
+    async def test_only_requested_avatar_is_fetched_and_concurrent_loads_share_it(self):
+        plugin = plugin_main.PetpetPlugin(None)
+        info = plugin_main._REGISTRY.get("petpet")
+        template = plugin._load_template(info)
+        required = plugin._required_images(template)
+        self.assertEqual(required, {"to"})
+        targets = {"to_qq": "123456", "from_qq": "654321"}
+        image = object()
+        session = Mock(close=AsyncMock())
+        fetched = asyncio.Event()
+
+        async def fetch(**kwargs):
+            fetched.set()
+            await asyncio.sleep(0)
+            return image
+
+        with (
+            patch.object(plugin_main, "open_image_session", return_value=session) as open_session,
+            patch.object(plugin_main, "fetch_avatar_image", side_effect=fetch) as fetch_image,
+        ):
+            first = asyncio.create_task(plugin._build_images(targets, required))
+            second = asyncio.create_task(plugin._build_images(targets, required))
+            await asyncio.wait_for(fetched.wait(), timeout=1)
+            self.assertEqual(await asyncio.gather(first, second), [{"to": image}, {"to": image}])
+            fetch_image.assert_awaited_once()
+            self.assertEqual(fetch_image.call_args.kwargs["qq"], "123456")
+            open_session.assert_called_once()
+            await plugin.terminate()
+        session.close.assert_awaited_once()
 
 
 if __name__ == "__main__":

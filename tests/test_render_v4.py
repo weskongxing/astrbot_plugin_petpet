@@ -11,7 +11,7 @@ import unittest
 from typing import Dict
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageSequence
 
 from petpet.render_v4 import render_v4
 from petpet.template_v4 import load_template_v4
@@ -38,6 +38,40 @@ class TestRenderV4(unittest.TestCase):
     def _get_template_path(self, name: str) -> str:
         """获取指定名称模板的绝对路径。"""
         return os.path.join(self.data_dir, name)
+
+    def test_legacy_canvas_and_mirror_use_source_dimensions(self):
+        template = load_template_v4(self._get_template_path("symmetry"))
+        source = Image.new("RGBA", (80, 50), "blue")
+        source.paste((255, 0, 0, 255), (0, 0, 20, 50))
+        source.paste((0, 255, 0, 255), (20, 0, 40, 50))
+        result = render_v4(template, {"to": source})
+        with Image.open(io.BytesIO(result.data)) as image:
+            self.assertEqual(image.size, source.size)
+            self.assertEqual(
+                [image.getpixel((x, 10)) for x in (5, 25, 55, 75)],
+                [(255, 0, 0, 255), (0, 255, 0, 255), (0, 255, 0, 255), (255, 0, 0, 255)],
+            )
+
+    def test_legacy_canvas_includes_measured_text_and_background_color(self):
+        template = load_template_v4(self._get_template_path("bible"))
+        result = render_v4(template, self.images, {"raw": "Caption"})
+        self.assertEqual(result.width, self.red_avatar.width)
+        self.assertGreater(result.height, self.red_avatar.height)
+        with Image.open(io.BytesIO(result.data)) as image:
+            self.assertEqual(image.getpixel((0, image.height - 1)), (0, 0, 0, 255))
+            footer = image.crop((0, self.red_avatar.height, image.width, image.height)).convert("RGB")
+            self.assertIsNotNone(footer.getbbox())
+
+    def test_gif_background_length_and_timeline_without_numbered_frames(self):
+        for name in ("bulge", "pinch", "rgb", "swim", "swirl"):
+            with self.subTest(name=name):
+                template = load_template_v4(self._get_template_path(name))
+                result = render_v4(template, self.images)
+                self.assertEqual((result.ext, result.frames), ("gif", 10))
+                with Image.open(io.BytesIO(result.data)) as image:
+                    self.assertEqual((image.format, image.size), ("GIF", self.red_avatar.size))
+                    duration = sum(frame.info.get("duration", 0) for frame in ImageSequence.Iterator(image))
+                    self.assertEqual(duration, 10 * template.delay)
 
     def test_render_typical_templates(self) -> None:
         """测试 1: 渲染典型模板（petpet/hammer/rub/hold_sign/kiss/pat/anyasuki）产物有效性。"""
@@ -187,7 +221,6 @@ class TestRenderV4(unittest.TestCase):
             self.assertGreater(len(res.data), 0)
 
         total_elapsed = time.perf_counter() - start_time
-        avg_time = (total_elapsed / iteration_count) * 1000.0
 
         self.assertLess(
             total_elapsed,
