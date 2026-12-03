@@ -267,7 +267,7 @@ def _resolve_template(keyword: str) -> List[TemplateInfo]:
     PLUGIN_NAME,
     "weskongxing",
     "Petpet 头像动图生成插件，支持上百种模板",
-    "v1.2.0",
+    "v1.2.1",
     "",
 )
 class PetpetPlugin(Star):
