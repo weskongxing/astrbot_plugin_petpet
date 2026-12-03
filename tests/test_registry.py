@@ -8,8 +8,8 @@ import os
 import unittest
 from PIL import Image, ImageDraw
 
-from petpet.fonts import FONT_DIR, load_font, resolve_font
-from petpet.registry import Registry, TemplateInfo
+from petpet.fonts import load_font, resolve_font
+from petpet.registry import Registry
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data", "xmmt.dituon.petpet")
@@ -32,8 +32,8 @@ class TestRegistry(unittest.TestCase):
 
         v4_count = sum(1 for t in templates if t.format == "v4")
         v1_count = sum(1 for t in templates if t.format == "v1")
-        self.assertEqual(v4_count, 138)
-        self.assertEqual(v1_count, 10)
+        self.assertEqual(v4_count, 134)
+        self.assertEqual(v1_count, 14)
         self.assertEqual(v4_count + v1_count, self.total_count)
 
     def test_02_registry_find(self) -> None:

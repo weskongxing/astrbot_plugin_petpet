@@ -23,6 +23,18 @@ ALIAS_SUPPLEMENT: Dict[str, List[str]] = {
     "turtle": ["龟"],
 }
 
+# When both formats exist, keep the old spelling and random policy for compatibility.
+DUAL_TEMPLATE_FORMATS = {
+    "ask": "v4",          # Canvas dimensions reference two text layers.
+    "certificate": "v1",
+    "control": "v1",
+    "cum": "v1",
+    "fogging": "v4",      # The new layout also depends on a blur filter.
+    "no_response": "v4",  # The new layout depends on a processed avatar layer's height.
+    "sad_news": "v1",
+    "stew": "v4",         # The canvas height depends on a text layer's measured height.
+}
+
 
 @dataclass
 class TemplateInfo:
@@ -104,7 +116,7 @@ class Registry:
             fmt: str = ""
             json_path: str = ""
             if os.path.isfile(p4):
-                fmt = "v4"
+                fmt = DUAL_TEMPLATE_FORMATS.get(d, "v4") if os.path.isfile(p1) else "v4"
                 json_path = p4
             elif os.path.isfile(p1):
                 fmt = "v1"
@@ -162,7 +174,7 @@ class Registry:
                         frame_count = val
 
                 if frame_count is None:
-                    if fmt == "v4":
+                    if json_path == p4:
                         pos_lens: List[int] = []
                         avatars = data.get("avatar")
                         if isinstance(avatars, list):
@@ -220,13 +232,32 @@ class Registry:
                     display=display,
                 )
                 self._templates.append(info)
-                self._templates_by_name[d] = info
+                self._templates_by_name[d.casefold()] = info
 
             except Exception as e:
                 logger.warning("[警告] 解析模板失败: %s (%s), 异常: %s", d, json_path, e)
                 continue
 
         return len(self._templates)
+
+    def get(self, name: str) -> Optional[TemplateInfo]:
+        """Look up the stable directory name without applying alias matching."""
+        return self._templates_by_name.get(name.casefold())
+
+    def candidates(self, keyword: str) -> List[TemplateInfo]:
+        """Return exact aliases first, otherwise all substring matches."""
+        keyword = keyword.strip().casefold()
+        if not keyword:
+            return []
+        exact = []
+        partial = []
+        for info in self._templates:
+            aliases = [alias.casefold() for alias in info.aliases]
+            if keyword in aliases:
+                exact.append(info)
+            elif any(keyword in alias for alias in aliases):
+                partial.append(info)
+        return exact or partial
 
     def find(self, key: str) -> Optional[TemplateInfo]:
         """查找模板。

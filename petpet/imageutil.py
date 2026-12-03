@@ -9,7 +9,7 @@ import io
 import math
 import os
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Tuple
 
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
@@ -413,13 +413,19 @@ def encode_gif(frames: List[Image.Image], duration_ms: int, loop: int = 0) -> by
         return bio.getvalue()
 
     bio = io.BytesIO()
+    # GIF stores centiseconds. Round cumulative timestamps to preserve total duration.
+    dur = max(10, duration_ms)
+    durations = [
+        ((index * dur + 5) // 10 - ((index - 1) * dur + 5) // 10) * 10
+        for index in range(1, len(frames) + 1)
+    ]
     # 为多帧动图开启 disposal=2 防止帧之间重叠残留
     frames[0].save(
         bio,
         format="GIF",
         save_all=True,
         append_images=frames[1:],
-        duration=duration_ms,
+        duration=durations,
         loop=loop,
         disposal=2,
     )

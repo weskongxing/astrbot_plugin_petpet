@@ -4,18 +4,47 @@
 严格遵守 docs/ref/ 下的 OldAvatarTemplate.kt 与 OldTextTemplate.kt 规则。
 """
 
+import ast
 import json
+import math
+import operator
 import os
 import re
 from typing import Any, List, Optional, Tuple
+
+from PIL import Image
 
 from .imageutil import load_frames
 from .types import AvatarSlotV4, TemplateV4, TextSlotV4
 
 __all__ = ["load_template_v4"]
 
+_BINARY_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
-def _eval_coord_val(val: Any, cw: int, ch: int) -> float:
+
+def evaluate_dimension(value: Any, variables: dict[str, float]) -> float:
+    """Evaluate a legacy template dimension using numeric arithmetic only."""
+    expression = ast.parse(str(value).strip(), mode="eval")
+
+    def evaluate(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            return variables[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPS:
+            return _BINARY_OPS[type(node.op)](evaluate(node.left), evaluate(node.right))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            operand = evaluate(node.operand)
+            return -operand if isinstance(node.op, ast.USub) else operand
+        raise ValueError("旧模板尺寸包含不支持的表达式")
+
+    result = evaluate(expression.body)
+    if not math.isfinite(result):
+        raise ValueError("旧模板尺寸不是有限数值")
+    return result
+
+
+def _eval_coord_val(val: Any, cw: int, ch: int, viewport: Optional[Tuple[int, int]] = None) -> float:
     """计算单个坐标或尺寸值，支持数值与带 width/height/cw/ch 的算术表达式。
 
     Args:
@@ -31,25 +60,20 @@ def _eval_coord_val(val: Any, cw: int, ch: int) -> float:
     if isinstance(val, (int, float)):
         return float(val)
 
-    s = str(val).strip()
-    s = s.replace("width", f"({cw})").replace("height", f"({ch})")
-    s = s.replace("100cw", f"({cw})").replace("100ch", f"({ch})")
-    s = re.sub(r"(\d+(?:\.\d+)?)cw", rf"(\1 * {cw} / 100.0)", s)
-    s = re.sub(r"(\d+(?:\.\d+)?)ch", rf"(\1 * {ch} / 100.0)", s)
-
-    # 仅允许数字和四则运算字符，防止代码执行隐患
-    if re.match(r"^[0-9\.\+\-\*\/\(\)\s]+$", s):
-        try:
-            return float(eval(s, {"__builtins__": None}, {}))
-        except Exception:
-            pass
+    vw, vh = viewport or (cw, ch)
+    units = {"cw": cw, "ch": ch, "vw": vw, "vh": vh}
+    expression = re.sub(
+        r"(\d+(?:\.\d+)?)(cw|ch|vw|vh)\b",
+        lambda match: f"({match[1]} * {units[match[2]]} / 100)",
+        str(val).strip(),
+    )
     try:
-        return float(s)
-    except Exception:
+        return evaluate_dimension(expression, {"width": cw, "height": ch})
+    except (SyntaxError, ValueError, KeyError, ArithmeticError):
         return 0.0
 
 
-def _parse_avatar_zoom_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional[List[float]]]:
+def _parse_avatar_zoom_frames(raw_pos: Any, cw: int, ch: int, viewport=None) -> List[Optional[List[float]]]:
     """解析 ZOOM 类型的 avatar pos 逐帧坐标。
 
     Args:
@@ -71,7 +95,7 @@ def _parse_avatar_zoom_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional[L
 
     # 单帧 [x, y, w, h]
     if len(raw_pos) == 4 and not isinstance(raw_pos[0], list):
-        return [[_eval_coord_val(v, cw, ch) for v in raw_pos]]
+        return [[_eval_coord_val(v, cw, ch, viewport) for v in raw_pos]]
 
     # 多帧列表 [[x, y, w, h], ...]
     frames: List[Optional[List[float]]] = []
@@ -79,13 +103,13 @@ def _parse_avatar_zoom_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional[L
         if item is None:
             frames.append(None)
         elif isinstance(item, list) and len(item) == 4:
-            frames.append([_eval_coord_val(v, cw, ch) for v in item])
+            frames.append([_eval_coord_val(v, cw, ch, viewport) for v in item])
         else:
             raise ValueError(f"无法识别的 ZOOM pos 帧结构: {item}")
     return frames
 
 
-def _parse_avatar_deform_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional[List[List[float]]]]:
+def _parse_avatar_deform_frames(raw_pos: Any, cw: int, ch: int, viewport=None) -> List[Optional[List[List[float]]]]:
     """解析 DEFORM 类型的 avatar pos 逐帧坐标（5 点 P4A）。
 
     Args:
@@ -107,7 +131,7 @@ def _parse_avatar_deform_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional
 
     # 单帧 5 点：[[x1,y1], [x2,y2], [x3,y3], [x4,y4], [x5,y5]]
     if len(raw_pos) == 5 and isinstance(raw_pos[0], list) and len(raw_pos[0]) == 2 and not isinstance(raw_pos[0][0], list):
-        single_frame = [[_eval_coord_val(pt[0], cw, ch), _eval_coord_val(pt[1], cw, ch)] for pt in raw_pos]
+        single_frame = [[_eval_coord_val(value, cw, ch, viewport) for value in point] for point in raw_pos]
         return [single_frame]
 
     # 多帧 5 点数组：[[ [x, y] * 5 ], ...]
@@ -119,7 +143,7 @@ def _parse_avatar_deform_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional
             pts: List[List[float]] = []
             for pt in item:
                 if isinstance(pt, list) and len(pt) == 2:
-                    pts.append([_eval_coord_val(pt[0], cw, ch), _eval_coord_val(pt[1], cw, ch)])
+                    pts.append([_eval_coord_val(value, cw, ch, viewport) for value in pt])
                 else:
                     raise ValueError(f"DEFORM 点格式错误: {pt}")
             frames.append(pts)
@@ -167,6 +191,19 @@ def _parse_text_frames(raw_pos: Any, cw: int, ch: int) -> List[Optional[List[Any
     return frames
 
 
+def resolve_avatar_frames(slot: AvatarSlotV4, image: Image.Image, viewport: Tuple[int, int]):
+    if slot.raw_position is None:
+        return slot.frames
+    parser = _parse_avatar_deform_frames if slot.pos_type == "DEFORM" else _parse_avatar_zoom_frames
+    return parser(slot.raw_position, image.width, image.height, viewport)
+
+
+def _has_expression(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_has_expression(item) for item in value)
+    return isinstance(value, str)
+
+
 def load_template_v4(template_dir: str, name: str = "") -> TemplateV4:
     """解析模板目录下的 data.json，返回 TemplateV4 实例。
 
@@ -196,12 +233,14 @@ def load_template_v4(template_dir: str, name: str = "") -> TemplateV4:
 
     # 读取背景帧列表
     bg_frames = load_frames(template_dir)
+    background = data.get("background") or {}
+    background_size = background.get("size")
     if bg_frames:
         frame_count = len(bg_frames)
         canvas_width = bg_frames[0].width
         canvas_height = bg_frames[0].height
     else:
-        frame_count = 0
+        frame_count = max(1, int(background.get("length", 1)))
         canvas_width = 300
         canvas_height = 300
 
@@ -267,6 +306,7 @@ def load_template_v4(template_dir: str, name: str = "") -> TemplateV4:
             crop=crop_val,
             crop_type=crop_type,
             avatar_on_top=avatar_on_top,
+            raw_position=raw_pos if _has_expression(raw_pos) else None,
         )
         avatars.append(slot)
 
@@ -283,7 +323,10 @@ def load_template_v4(template_dir: str, name: str = "") -> TemplateV4:
         wrap = str(wrap_val).upper() if wrap_val else None
         styles = [str(s).upper() for s in t_raw.get("style", [])]
         position_val = t_raw.get("position")
-        position_str = str(position_val) if position_val else None
+        if isinstance(position_val, list):
+            position_str = " ".join(map(str, position_val))
+        else:
+            position_str = str(position_val) if position_val else None
         greedy = bool(t_raw.get("greedy", False))
         stroke_color = t_raw.get("strokeColor")
         stroke_size = int(t_raw.get("strokeSize", 0))
@@ -320,4 +363,6 @@ def load_template_v4(template_dir: str, name: str = "") -> TemplateV4:
         canvas_height=canvas_height,
         frame_count=frame_count,
         frames=bg_frames,
+        background_size=tuple(background_size) if background_size and not bg_frames else None,
+        background_color=background.get("color", "transparent"),
     )

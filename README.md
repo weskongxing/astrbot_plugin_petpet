@@ -7,7 +7,7 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.17.0-green.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
 [![Templates](https://img.shields.io/badge/templates-148-orange.svg)](docs/template_list.txt)
 [![Tests](https://img.shields.io/badge/tests-65%20passed-brightgreen.svg)](tests)
 
@@ -54,8 +54,8 @@
 | 项目 | 数值 |
 | --- | --- |
 | 模板总数 | 148 |
-| 旧格式（`data.json`，v4） | 138 |
-| 新格式（`template.json`，v1） | 10 |
+| 旧格式（`data.json`，v4） | 134 |
+| 新格式（`template.json`，v1） | 14 |
 | 输出 GIF 动图的模板 | 58 |
 | 输出 PNG 静态图的模板 | 90 |
 | 动图帧数 合计 / 平均 / 最大 | 1020 / 17.6 / 60 |
@@ -98,9 +98,9 @@
 
 ### 2.5 性能与稳定性
 
-- 头像内存缓存（TTL + LRU 双层淘汰）
-- 已解析模板对象缓存
-- 并发信号量限流，渲染在线程池执行，不阻塞 AstrBot 事件循环
+- 头像按需下载，重复的并发头像请求共用结果，已加载头像按 TTL 和 LRU 缓存
+- 已解析模板通过线程安全的 LRU 缓存复用
+- 同时处理的图片请求数有限制，文件读取、解码和渲染在线程池执行
 - 输出体积上限保护，超限主动放弃发送
 - 单模板渲染失败不影响其他指令，异常一律转为友好纯文本提示
 
@@ -186,14 +186,14 @@ Plugin astrbot_plugin_petpet (v1.2.0) by weskongxing: ...
 | --- | --- | --- |
 | pillow | >= 10.0.0 | 图像解码、合成与 GIF 编码 |
 | numpy | >= 1.24.0 | 透视变形与像素级合成 |
-| httpx | >= 0.27.0 | 异步拉取头像与图片 |
+| aiohttp | >= 3.10.0 | 异步拉取头像与图片 |
 
 以上依赖在 AstrBot 官方镜像中默认已安装，通常无需手动处理。
 
 ### 4.5 运行环境要求
 
 - AstrBot >= 4.17.0
-- Python >= 3.9（在 AstrBot 4.28.2 / Python 3.12 与 AstrBot 4.29.0 / Python 3.12 上均已实测通过）
+- Python >= 3.12
 - 容器或主机需能访问腾讯头像 CDN `q1.qlogo.cn` / `q2.qlogo.cn`（仅 QQ 平台头像拉取需要）
 - 建议系统安装中文字体（如 Noto Sans CJK），否则含中文文本的模板可能显示为方块
 
@@ -213,12 +213,13 @@ Plugin astrbot_plugin_petpet (v1.2.0) by weskongxing: ...
 | 回复带图消息 | 回复某条带图消息 + `/摸头` | 以被回复消息中的图片作为素材 |
 | 回复某人消息 | 回复张三的消息 + `/摸头` | 以张三的头像作为素材 |
 | 两个 @ | `/舔 @张三 @李四` | 第一个为 `to`（被作用方），第二个为 `from`（发起方） |
+| 自定义文案 | `/阿尼亚 12345678 -- 蛋糕` | 对支持文案的模板，独立的 `--` 分隔目标和文案，再用一个 `--` 填下一个槽 |
 
 ### 5.2 目标解析
 
 插件按以下顺序确定 `to`（被作用方）：
 
-1. 消息中的第一个 `@` 成员
+1. 消息中的第一个目标 `@`（开头用于唤醒的机器人 `@` 会略过）
 2. 指令文本中的 QQ 号
 3. 消息中直接附带的图片
 4. 被回复消息中的图片
@@ -241,6 +242,8 @@ Plugin astrbot_plugin_petpet (v1.2.0) by weskongxing: ...
 | `/petpet随机 [@群友]` | `pp随机` | 从可随机模板中随机选一个 |
 
 `/petpet帮助` 这类无空格写法与 `/petpet 帮助` 这类带空格写法均支持。
+
+在 AstrBot 指令管理中，启停只作用于所选的指令入口。独立模板指令关闭后，仍可通过已启用的主指令或随机指令使用该模板。
 
 ### 5.4 指令清单
 
@@ -303,7 +306,7 @@ AstrBot 主配置：
 
 | 配置键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `max_concurrency` | int | `3` | 最大并发渲染数。限制同时进行的图片合成数量，数值过大会占用较多内存与 CPU |
+| `max_concurrency` | int | `3` | 同时下载、解码和合成的请求数。繁忙时提示稍后重试 |
 | `avatar_size` | int | `640` | 向腾讯头像 CDN 请求的头像尺寸，可选 `100` / `140` / `640` |
 | `avatar_max_side` | int | `640` | 解码后头像长边上限，超出会先等比缩小；设为 `0` 表示不缩放 |
 | `avatar_cache_size` | int | `256` | 头像字节缓存条数上限 |
@@ -467,9 +470,10 @@ docker exec astrbot python3 \
 3. 上游素材中 `ganma` 模板的原始别名存在乱码，插件已补充规范别名「干嘛」。
 4. 模板素材体积约 69 MB，首次部署上传耗时较长；素材为离线内置，
    运行期不依赖外网（头像拉取除外）。
-5. 头像默认走腾讯官方 CDN（`q1.qlogo.cn` / `q2.qlogo.cn`），
-   非 QQ 平台（Telegram、Discord 等）请通过「附带图片 / 回复图片」的方式提供素材。
+5. OneBot（`aiocqhttp`）的 QQ 号和手动指定的 QQ 号走腾讯头像 CDN。其他平台的账号 ID 需要用附带图片或引用图片提供素材，具体收发取决于适配器。
 6. `贴贴`、`rua` 等别名不在当前素材库中，无法使用。
+7. 输入图片限制为 8 MiB 和 1600 万像素。插件读取公网图片链接、Base64 图片和 AstrBot 临时媒体目录中的图片，附件地址或重定向指向内部网络时会提示更换图片来源。
+8. 同时提供两种格式的模板中，`certificate`、`control`、`cum`、`sad_news` 使用新版。`ask`、`no_response`、`stew` 暂用旧版以兼容依赖图层尺寸的布局，`fogging` 暂用旧版以保留现有布局。
 
 ---
 
