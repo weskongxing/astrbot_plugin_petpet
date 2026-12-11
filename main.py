@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import re
 import random as _random
@@ -20,8 +21,10 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 import astrbot.api.message_components as Comp
+from PIL import Image
 
 from .petpet.avatar import AvatarCache, decode_image, fetch_avatar_image
+from .petpet.imageutil import encode_png
 from .petpet.media import (
     MediaError,
     download_image,
@@ -49,7 +52,7 @@ from .petpet.render_v1 import render_v1
 from .petpet.render_v4 import render_v4
 from .petpet.template_v1 import load_template_v1
 from .petpet.template_v4 import load_template_v4
-from .petpet.types import TemplateV4
+from .petpet.types import RenderResult, TemplateV4
 
 PLUGIN_NAME = "astrbot_plugin_petpet"
 
@@ -267,7 +270,7 @@ def _resolve_template(keyword: str) -> List[TemplateInfo]:
     PLUGIN_NAME,
     "weskongxing",
     "Petpet 头像动图生成插件，支持上百种模板",
-    "v1.2.1",
+    "v1.2.2",
     "",
 )
 class PetpetPlugin(Star):
@@ -886,6 +889,7 @@ class PetpetPlugin(Star):
         template,
         images: Dict[str, Any],
         text_context: Dict[str, str],
+        png_only: bool = False,
     ):
         """同步渲染入口，供线程池调用。
 
@@ -898,7 +902,18 @@ class PetpetPlugin(Star):
             渲染产物 RenderResult。
         """
         renderer = render_v4 if isinstance(template, TemplateV4) else render_v1
-        return renderer(template, images, text_context)
+        result = renderer(template, images, text_context)
+        if png_only and result.ext == "gif" and result.data:
+            with Image.open(io.BytesIO(result.data)) as gif:
+                data = encode_png(gif.convert("RGBA"))
+            return RenderResult(data, "png", result.width, result.height, 1)
+        return result
+
+    def _uses_static_output(self, platform: str) -> bool:
+        configured = self._cfg_get("png_only_platforms", [])
+        return platform == "line" or (
+            isinstance(configured, list) and platform in configured
+        )
 
     async def _render_and_send(
         self, event: AstrMessageEvent, info: TemplateInfo, rest_text: str,
@@ -935,7 +950,10 @@ class PetpetPlugin(Star):
                         text_context[f"txt{index + 1}"] = caption
                 if captions and captions[0]:
                     text_context["raw"] = captions[0]
-                result = await run_image_worker(self._render_sync, template, images, text_context)
+                result = await run_image_worker(
+                    self._render_sync, template, images, text_context,
+                    self._uses_static_output(event.get_platform_name()),
+                )
         except MediaError as exc:
             logger.debug("[petpet] 素材处理失败：%s", exc)
             yield event.plain_result(f"[失败] {exc}")

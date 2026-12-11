@@ -1,12 +1,31 @@
 name: astrbot_plugin_petpet
 display_name: Petpet 表情工坊
 desc: 复刻 Petpet 头像动图生成能力，支持上百种模板，@群友即可生成摸头、亲亲、锤人等动图。
-version: v1.2.1
+version: "v1.2.2"
 author: weskongxing
 repo: https://github.com/weskongxing/astrbot_plugin_petpet
 astrbot_version: ">=4.17.0"
 support_platforms:
   - aiocqhttp
+  - qq_official
+  - qq_official_webhook
+  - telegram
+  - wecom
+  - wecom_ai_bot
+  - lark
+  - dingtalk
+  - discord
+  - slack
+  - kook
+  - vocechat
+  - weixin_official_account
+  - weixin_oc
+  - satori
+  - misskey
+  - line
+  - matrix
+  - mattermost
+  - webchat
 help: |
   用法一：/摸头 @群友
   用法二：/petpet 模板名 @群友

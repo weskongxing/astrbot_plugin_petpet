@@ -1,5 +1,7 @@
 # astrbot_plugin_petpet
 
+<img src="logo.png" alt="Petpet 表情工坊图标" width="96" height="96">
+
 **Petpet 表情工坊** —— 为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 打造的头像动图生成插件。
 
 在群聊或私聊中发一条指令，插件会自动抓取目标用户的头像或消息里的图片，
@@ -176,7 +178,7 @@ docker logs --since 2m astrbot | grep -a petpet
 Loading plugin astrbot_plugin_petpet ...
 [petpet] 模板索引加载完成，共 148 个模板
 [petpet] 已注册模板指令 147 条
-Plugin astrbot_plugin_petpet (v1.2.1) by weskongxing: ...
+Plugin astrbot_plugin_petpet (v1.2.2) by weskongxing: ...
 [petpet] 插件初始化完成，模板总数 148
 ```
 
@@ -216,6 +218,10 @@ Plugin astrbot_plugin_petpet (v1.2.1) by weskongxing: ...
 | 自定义文案 | `/阿尼亚 12345678 -- 蛋糕` | 对支持文案的模板，独立的 `--` 分隔目标和文案，再用一个 `--` 填下一个槽 |
 
 ### 5.2 目标解析
+
+OneBot 支持按 QQ 号或 @ 群友获取头像。QQ 官方机器人、Telegram、Discord、Slack、飞书、钉钉、微信、LINE、WebChat 等平台也可使用插件的通用图片消息流程。请在同一条消息中发送命令和图片，或回复带图消息后发送命令。附图、引用图及动图展示取决于相应 AstrBot 适配器。VoceChat 和 Matrix 需要先安装对应适配器。
+
+LINE 使用静态 PNG。其他平台若无法显示 GIF，可在插件配置的 `png_only_platforms` 中加入适配器 ID。
 
 插件按以下顺序确定 `to`（被作用方）：
 

@@ -47,6 +47,12 @@
     "description": "回发时 @ 目标用户",
     "hint": "在图片前 @ 被使用的对象。"
   },
+  "png_only_platforms": {
+    "type": "list",
+    "default": ["line"],
+    "description": "使用静态 PNG 的平台",
+    "hint": "填写 AstrBot 适配器 ID，每项一个。所列平台的 GIF 表情会以第一帧 PNG 发送。LINE 始终使用 PNG。"
+  },
   "max_output_mb": {
     "type": "int",
     "default": 8,

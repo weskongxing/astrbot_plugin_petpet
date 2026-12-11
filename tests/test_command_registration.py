@@ -7,12 +7,15 @@
 """
 
 import asyncio
+import io
 import os
 import sys
 import types
 import unittest
 from typing import Any, Dict, List, Set, Tuple
 from unittest.mock import AsyncMock, Mock, patch
+
+from PIL import Image
 
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_PARENT = os.path.dirname(PLUGIN_DIR)
@@ -415,6 +418,26 @@ class TestPluginLifecycle(unittest.IsolatedAsyncioTestCase):
 
 
 class TestTemplateEntry(unittest.IsolatedAsyncioTestCase):
+    async def test_platform_output_sends_png_or_gif(self):
+        plugin = plugin_main.PetpetPlugin(None, {"png_only_platforms": ["discord"]})
+        info = plugin_main._REGISTRY.get("petpet")
+        event = _StubEvent()
+        avatar = Image.new("RGBA", (80, 80), "orange")
+        for platform, expected in (("line", "PNG"), ("discord", "PNG"), ("aiocqhttp", "GIF")):
+            with self.subTest(platform=platform):
+                event.get_platform_name = lambda: platform
+                with (
+                    patch.object(plugin, "_build_images", AsyncMock(return_value={"to": avatar})),
+                    patch.object(plugin_main.Comp.Image, "fromBytes") as sent,
+                ):
+                    results = [item async for item in plugin._render_and_send(event, info, "")]
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0][0], "chain")
+                with Image.open(io.BytesIO(sent.call_args.args[0])) as output:
+                    self.assertEqual(output.format, expected)
+                    if expected == "PNG":
+                        self.assertEqual(output.n_frames, 1)
+
     async def test_template_entry_uses_same_owner_as_registered_command(self):
         plugin = plugin_main.PetpetPlugin(None)
         event = _StubEvent()
