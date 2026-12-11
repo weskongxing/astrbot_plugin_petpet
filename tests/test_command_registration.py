@@ -418,6 +418,56 @@ class TestPluginLifecycle(unittest.IsolatedAsyncioTestCase):
 
 
 class TestTemplateEntry(unittest.IsolatedAsyncioTestCase):
+    async def test_access_lists_for_group_and_private_commands(self):
+        plugin = plugin_main.PetpetPlugin(None, {})
+        event = _StubEvent()
+
+        async def allowed_handler(_event):
+            yield "allowed"
+
+        for group, sender, config, allowed in (
+            ("123", "456", {}, True),
+            ("123", "456", {"group_whitelist": [" 123 "], "user_whitelist": [456]}, True),
+            ("123", "456", {"group_whitelist": ["789"], "user_whitelist": ["456"]}, False),
+            ("123", "456", {"group_whitelist": ["123"], "group_blacklist": [123]}, False),
+            ("123", "456", {"group_whitelist": ["123"], "user_whitelist": ["789"]}, False),
+            ("123", "456", {"user_blacklist": ["456"]}, False),
+            ("", "456", {"group_whitelist": ["123"], "user_whitelist": ["456"]}, True),
+            ("", "456", {"user_whitelist": ["456"], "user_blacklist": ["456"]}, False),
+            ("", "", {"user_whitelist": ["456"]}, False),
+            ("", "456", {"user_whitelist": ["", "  "]}, True),
+        ):
+            with self.subTest(group=group, sender=sender, config=config):
+                plugin.config = config
+                event.get_group_id = lambda: group
+                event.get_sender_id = lambda: sender
+                results = [item async for item in plugin._run_command(allowed_handler, event)]
+                self.assertEqual(results, ["allowed"] if allowed else [
+                    ("plain", "当前会话或账号无权使用 Petpet。")
+                ])
+
+    async def test_denied_sender_cannot_enter_any_registered_command(self):
+        plugin = plugin_main.PetpetPlugin(None, {"user_blacklist": ["456"]})
+        event = _StubEvent()
+        event.get_sender_id = lambda: "456"
+        event.should_call_llm = Mock()
+        commands = (
+            (plugin.petpet_command, "_handle_entry"),
+            (plugin.petpet_help_command, "_handle_help"),
+            (plugin.petpet_list_command, "_handle_list"),
+            (plugin.petpet_random_command, "_handle_random"),
+            (plugin_main._make_template_handler("pat", "拍").__get__(plugin), "_handle_template"),
+        )
+        for command, handler in commands:
+            with self.subTest(handler=handler), patch.object(plugin, handler) as downstream:
+                event.should_call_llm.reset_mock()
+                self.assertEqual(
+                    [item async for item in command(event)],
+                    [("plain", "当前会话或账号无权使用 Petpet。")],
+                )
+                downstream.assert_not_called()
+                event.should_call_llm.assert_called_once_with(False)
+
     async def test_platform_output_sends_png_or_gif(self):
         plugin = plugin_main.PetpetPlugin(None, {"png_only_platforms": ["discord"]})
         info = plugin_main._REGISTRY.get("petpet")

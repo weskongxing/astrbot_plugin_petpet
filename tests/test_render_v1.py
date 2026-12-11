@@ -64,12 +64,17 @@ class TestRenderV1(unittest.TestCase):
             with self.subTest(template=name):
                 directory = os.path.join(self.data_dir, name)
                 template = load_template_v1(directory)
+                background_source = next(
+                    element.raw["src"]
+                    for element in template.elements
+                    if element.type == "background"
+                )
                 default = render_v1(template, {})
                 custom = render_v1(template, {}, {"raw": "Caption"})
                 with (
                     Image.open(io.BytesIO(default.data)) as initial,
                     Image.open(io.BytesIO(custom.data)) as edited,
-                    Image.open(os.path.join(directory, "0.png")) as background,
+                    Image.open(os.path.join(directory, background_source)) as background,
                 ):
                     self.assertEqual(initial.size, background.size)
                     self.assertEqual(edited.convert("RGB").getpixel((0, 0)), background.convert("RGB").getpixel((0, 0)))

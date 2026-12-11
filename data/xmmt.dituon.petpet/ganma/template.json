@@ -2,14 +2,14 @@
   "type": "image",
   "metadata": {
     "alias": ["骞插槢"],
-    "preview": "./0.png",
+    "preview": "./0.webp",
     "inRandomList": true,
     "template_version": 0
   },
   "elements": [
     {
       "type": "image",
-      "src": "./0.png",
+      "src": "./0.webp",
       "coords": [0, 0, 960, 1088]
     },
     {
@@ -31,7 +31,7 @@
     {
       "type": "image",
       "id": "hand",
-      "src": "./1.png",
+      "src": "./1.webp",
       "fit": "cover",
       "coords": [0, 831, "100cw", "100ch"]
     }

@@ -2,14 +2,14 @@
   "type": "image",
   "metadata": {
     "alias": ["誓死效忠"],
-    "preview": "./0.png",
+    "preview": "./0.webp",
     "inRandomList": true,
     "template_version": 0
   },
   "elements": [
     {
       "type": "image",
-      "src": "./0.png",
+      "src": "./0.webp",
       "coords": [0, 0, 830, 709]
     },
     {

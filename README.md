@@ -178,7 +178,7 @@ docker logs --since 2m astrbot | grep -a petpet
 Loading plugin astrbot_plugin_petpet ...
 [petpet] 模板索引加载完成，共 148 个模板
 [petpet] 已注册模板指令 147 条
-Plugin astrbot_plugin_petpet (v1.2.2) by weskongxing: ...
+Plugin astrbot_plugin_petpet (v1.2.3) by weskongxing: ...
 [petpet] 插件初始化完成，模板总数 148
 ```
 
@@ -321,6 +321,12 @@ AstrBot 主配置：
 | `reply_with_text` | bool | `true` | 回发图片前是否附带一行说明文本 |
 | `at_target_in_reply` | bool | `true` | 回发时是否 @ 目标用户 |
 | `max_output_mb` | int | `8` | 输出体积上限（MB），超出则放弃发送 |
+| `group_whitelist` | list | `[]` | 允许使用插件的群组 ID |
+| `group_blacklist` | list | `[]` | 禁止使用插件的群组 ID |
+| `user_whitelist` | list | `[]` | 允许使用插件的发送者 ID |
+| `user_blacklist` | list | `[]` | 禁止使用插件的发送者 ID |
+
+每项填写一个 AstrBot 适配器提供的 ID，建议填写字符串以保留长数字。四项都留空时不限用。白名单非空时只允许名单内的 ID，同一个 ID 同时在白名单和黑名单中时以黑名单为准。群聊需要同时满足群组和发送者规则，私聊只检查发送者。用户名单检查发指令的人。规则适用于主指令、模板快捷指令、随机、列表和帮助。
 
 ---
 

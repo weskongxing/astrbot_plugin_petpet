@@ -51,7 +51,7 @@ fs.writeFileSync("./template.json", JSON.stringify({
     metadata: {
         alias: ["遥控", "开关"],
         tags: ["nsfw"],
-        preview: "./3.png",
+        preview: "./3.webp",
         inRandomList: false,
         apiVersion: 101
     },

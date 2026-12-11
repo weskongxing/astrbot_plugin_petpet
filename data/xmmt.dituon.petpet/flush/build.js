@@ -60,7 +60,7 @@ const template = {
     type: "gif",
     metadata: {
         alias: ["红温", "爆炸"],
-        preview: "./8.png",
+        preview: "./8.webp",
         apiVersion: 101
     },
     elements: [
@@ -79,7 +79,7 @@ const template = {
         },
         {
             type: "image",
-            src: "./red.png",
+            src: "./red.webp",
             coords: [
                 "0vw",
                 "0vh",

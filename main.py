@@ -270,7 +270,7 @@ def _resolve_template(keyword: str) -> List[TemplateInfo]:
     PLUGIN_NAME,
     "weskongxing",
     "Petpet 头像动图生成插件，支持上百种模板",
-    "v1.2.2",
+    "v1.2.3",
     "",
 )
 class PetpetPlugin(Star):
@@ -406,6 +406,35 @@ class PetpetPlugin(Star):
     # ------------------------------------------------------------------
     # 指令注册
     # ------------------------------------------------------------------
+    def _allowed_by_lists(self, scope: str, identity: str) -> bool:
+        def ids(key: str) -> set[str]:
+            configured = self._cfg_get(f"{scope}_{key}", [])
+            if not isinstance(configured, list):
+                return set()
+            return {
+                str(item).strip()
+                for item in configured
+                if type(item) in (str, int) and str(item).strip()
+            }
+
+        whitelist = ids("whitelist")
+        return identity not in ids("blacklist") and (
+            not whitelist or identity in whitelist
+        )
+
+    async def _run_command(self, handler, event: AstrMessageEvent, *args):
+        sender = str(event.get_sender_id() or "").strip()
+        group = str(event.get_group_id() or "").strip()
+        if not self._allowed_by_lists("user", sender) or (
+            group and not self._allowed_by_lists("group", group)
+        ):
+            event.should_call_llm(False)
+            yield event.plain_result("当前会话或账号无权使用 Petpet。")
+            return
+
+        async for result in handler(event, *args):
+            yield result
+
     @filter.command(
         command_name="petpet",
         alias=_BASE_COMMAND_ALIASES,
@@ -422,7 +451,7 @@ class PetpetPlugin(Star):
         Yields:
             需要发送的消息结果。
         """
-        async for result in self._handle_entry(event):
+        async for result in self._run_command(self._handle_entry, event):
             yield result
 
     @filter.command(
@@ -439,7 +468,7 @@ class PetpetPlugin(Star):
         Yields:
             需要发送的消息结果。
         """
-        async for result in self._handle_help(event):
+        async for result in self._run_command(self._handle_help, event):
             yield result
 
     @filter.command(
@@ -456,7 +485,7 @@ class PetpetPlugin(Star):
         Yields:
             需要发送的消息结果。
         """
-        async for result in self._handle_list(event):
+        async for result in self._run_command(self._handle_list, event):
             yield result
 
     @filter.command(
@@ -473,7 +502,7 @@ class PetpetPlugin(Star):
         Yields:
             需要发送的消息结果。
         """
-        async for result in self._handle_random(event):
+        async for result in self._run_command(self._handle_random, event):
             yield result
 
     # ------------------------------------------------------------------
@@ -1101,7 +1130,7 @@ def _make_template_handler(template_name: str, display: str):
     """
 
     async def handler(self, event):
-        async for result in self._handle_template(event, template_name):
+        async for result in self._run_command(self._handle_template, event, template_name):
             yield result
 
     safe_name = re.sub(r"\W", "_", template_name) or "template"

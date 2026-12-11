@@ -53,6 +53,30 @@
     "description": "使用静态 PNG 的平台",
     "hint": "填写 AstrBot 适配器 ID，每项一个。所列平台的 GIF 表情会以第一帧 PNG 发送。LINE 始终使用 PNG。"
   },
+  "group_whitelist": {
+    "type": "list",
+    "default": [],
+    "description": "群聊白名单",
+    "hint": "每项填写一个群组 ID。留空时允许所有群聊，命中黑名单的群聊仍会被拒绝。"
+  },
+  "group_blacklist": {
+    "type": "list",
+    "default": [],
+    "description": "群聊黑名单",
+    "hint": "每项填写一个群组 ID。名单内的群聊无法使用 Petpet，仅对群聊生效。"
+  },
+  "user_whitelist": {
+    "type": "list",
+    "default": [],
+    "description": "用户白名单",
+    "hint": "每项填写一个发送者 ID。适用于私聊和群聊。留空时允许所有用户，黑名单优先。"
+  },
+  "user_blacklist": {
+    "type": "list",
+    "default": [],
+    "description": "用户黑名单",
+    "hint": "每项填写一个发送者 ID。名单内的用户在私聊和群聊中均无法使用 Petpet。"
+  },
   "max_output_mb": {
     "type": "int",
     "default": 8,
